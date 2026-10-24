@@ -22,7 +22,7 @@ from .acervo import AcessoNegado, em_conversas
 
 NOME_PROJETO = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 LIMITE_TEXTO = 4000
-Origem = Literal["navegador", "terminal"]
+Origem = Literal["navegador", "terminal", "codex"]
 
 # 'a' do Python = O_WRONLY | O_CREAT | O_APPEND. O_NOFOLLOW soma a recusa de
 # diario.md que seja link simbólico: open(..., "a") seguiria o link (até
@@ -115,8 +115,8 @@ def acrescentar(
     raiz: Path, projeto: str, texto: str, origem: Origem, agora: datetime | None = None
 ) -> str:
     """Acrescenta uma entrada no fim do diário e devolve o cabeçalho gravado."""
-    if origem not in ("navegador", "terminal"):
-        raise ValueError("origem precisa ser navegador ou terminal")
+    if origem not in ("navegador", "terminal", "codex"):
+        raise ValueError("origem precisa ser navegador, terminal ou codex")
     texto = validar_texto(texto)
 
     # Confere antes de criar a pasta (para não criar nada fora do lugar) e de

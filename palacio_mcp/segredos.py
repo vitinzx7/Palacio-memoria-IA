@@ -7,6 +7,7 @@ encontrado, para que nenhuma mensagem ou log repita o segredo.
 import re
 
 PADROES = [
+    ("token do Palácio", re.compile(r"\bplc_[A-Za-z0-9_-]{43}")),
     ("token do GitHub", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}")),
     ("token do GitHub", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{22,}")),
     ("chave de acesso da AWS", re.compile(r"\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b")),

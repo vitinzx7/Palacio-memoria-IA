@@ -17,9 +17,11 @@ from key_value.aio.stores.filetree import (
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 from starlette.responses import PlainTextResponse
+from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .config import Login
+from .porta_codex import ROTAS_CODEX
 
 # Só ler o perfil. O padrão do FastMCP ("user") também deixaria editar o
 # perfil do GitHub com o token guardado.
@@ -83,6 +85,32 @@ def armazenamento(pasta: Path, segredo: str) -> FernetEncryptionWrapper:
     )
 
 
+class OAuthForaDaPortaCodex:
+    """Evita entregar Bearers da porta de leitura ao verificador do GitHub.
+
+    O HostOriginGuard do FastMCP continua externo a esses middlewares. Somente
+    as duas rotas exatas têm sua própria autenticação; /mcp nunca é pulado.
+    """
+
+    def __init__(self, app, tipo, argumentos, opcoes):
+        self.app = app
+        self.oauth = tipo(app, *argumentos, **opcoes)
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"] in ROTAS_CODEX:
+            await self.app(scope, receive, send)
+        else:
+            await self.oauth(scope, receive, send)
+
+
+class GitHubComPortaDeLeitura(GitHubProvider):
+    def get_middleware(self) -> list:
+        return [
+            Middleware(OAuthForaDaPortaCodex, tipo=m.cls, argumentos=m.args, opcoes=m.kwargs)
+            for m in super().get_middleware()
+        ]
+
+
 def provedor_github(
     login: Login, pasta_dados: Path, http_client: httpx2.AsyncClient | None = None
 ) -> GitHubProvider:
@@ -91,7 +119,7 @@ def provedor_github(
     # 700 também na pasta de dados, e não só na oauth/ de dentro: o mkdir com
     # parents=True criaria esta com a permissão padrão (775).
     pasta_dados.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return GitHubProvider(
+    return GitHubComPortaDeLeitura(
         client_id=login.client_id,
         client_secret=login.client_secret,
         base_url=login.base_url,
