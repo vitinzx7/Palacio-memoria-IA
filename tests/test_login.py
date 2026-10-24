@@ -18,8 +18,10 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.oauth_proxy import upstream
 from fastmcp.utilities.tests import asgi_server
+from starlette.responses import PlainTextResponse
 
-from palacio_mcp.autenticacao import NAO_PERMITIDO, provedor_github
+from palacio_mcp import autenticacao
+from palacio_mcp.autenticacao import NAO_PERMITIDO, LimiteDeLogin, provedor_github
 from palacio_mcp.config import CALLBACK_CLAUDE, Login
 from palacio_mcp.server import criar_servidor, opcoes_http
 
@@ -333,3 +335,39 @@ async def test_sem_o_nome_do_funnel_na_lista_o_tunel_recebe_421(palacio, tmp_pat
         async with rodando.http_client(headers=CABECALHOS_MCP) as http:
             r = await http.post("/mcp", json=INITIALIZE, headers={"Host": "pop-os.tail1234.ts.net"})
     assert r.status_code == 421
+
+
+class Relogio:
+    def __init__(self):
+        self.agora = 0.0
+
+    def __call__(self):
+        return self.agora
+
+
+async def test_limite_de_login_responde_429_e_libera_depois_da_janela():
+    async def app(scope, receive, send):
+        await PlainTextResponse("ok")(scope, receive, send)
+
+    relogio = Relogio()
+    limite = LimiteDeLogin(app, maximo=3, janela=60, relogio=relogio)
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=limite), base_url="http://t") as http:
+        for rota in ("/register", "/authorize", "/consent"):
+            assert (await http.post(rota)).status_code == 200
+        bloqueado = await http.get("/auth/callback")
+        assert bloqueado.status_code == 429
+        assert bloqueado.headers["retry-after"] == "61"
+        assert (await http.post("/mcp")).status_code == 200  # fora das rotas de login
+        relogio.agora = 60
+        assert (await http.post("/token")).status_code == 200
+
+
+async def test_servidor_real_aplica_o_limite_so_nas_rotas_de_login(palacio, tmp_path, github, monkeypatch):
+    monkeypatch.setattr(autenticacao, "LOGINS_POR_HORA", 2)
+    corpo = {"redirect_uris": [CALLBACK_CLAUDE], "token_endpoint_auth_method": "none"}
+    async with servidor(palacio, tmp_path / "dados", github) as rodando:
+        async with rodando.http_client(headers=CABECALHOS_MCP) as http:
+            status = [(await http.post("/register", json=corpo)).status_code for _ in range(3)]
+            mcp = await http.post("/mcp", json=INITIALIZE)
+    assert status == [201, 201, 429]
+    assert mcp.status_code == 401
