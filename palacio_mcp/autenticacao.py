@@ -88,6 +88,9 @@ def provedor_github(
 ) -> GitHubProvider:
     """Nos testes, http_client troca a API do GitHub por uma falsa. No servidor,
     um cliente só é reaproveitado em todas as verificações (conexão já aberta)."""
+    # 700 também na pasta de dados, e não só na oauth/ de dentro: o mkdir com
+    # parents=True criaria esta com a permissão padrão (775).
+    pasta_dados.mkdir(mode=0o700, parents=True, exist_ok=True)
     return GitHubProvider(
         client_id=login.client_id,
         client_secret=login.client_secret,
