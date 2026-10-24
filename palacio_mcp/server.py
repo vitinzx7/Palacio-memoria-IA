@@ -1,6 +1,7 @@
 """Servidor MCP do palácio: lê o acervo e só acrescenta no diário."""
 
 import logging
+import re
 import sys
 from pathlib import Path
 from typing import Annotated
@@ -46,6 +47,27 @@ def _log_sem_argumentos() -> None:
         logger = logging.getLogger(nome)
         if logger.getEffectiveLevel() < logging.INFO:
             logger.setLevel(logging.INFO)
+
+
+class LogDeAcessoSemValores(logging.Filter):
+    """O uvicorn registra o caminho com a query string, e no login ela leva o
+    código que o GitHub manda (/auth/callback?code=...). Troca cada valor por *,
+    mantendo os nomes dos parâmetros para dar para entender o log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) == 5:
+            cliente, metodo, caminho, versao, status = record.args
+            if isinstance(caminho, str) and "?" in caminho:
+                base, _, query = caminho.partition("?")
+                caminho = f"{base}?{re.sub(r'=[^&]*', '=*', query)}"
+                record.args = (cliente, metodo, caminho, versao, status)
+        return True
+
+
+def instalar_filtro_do_log_de_acesso() -> None:
+    logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, LogDeAcessoSemValores) for f in logger.filters):
+        logger.addFilter(LogDeAcessoSemValores())
 
 
 def criar_servidor(
@@ -117,6 +139,7 @@ def opcoes_http(login: config.Login) -> dict:
 
 def main() -> None:
     _log_sem_argumentos()  # antes de criar o provedor, que também registra no log
+    instalar_filtro_do_log_de_acesso()
     try:
         cfg = config.carregar()
     except ValueError as erro:
@@ -127,5 +150,7 @@ def main() -> None:
         host=config.HOST,
         port=cfg.porta,
         show_banner=False,  # o banner também consulta o PyPI atrás de versão nova
+        # Sem o cabeçalho "server: uvicorn", que só ajuda robô a escolher ataque.
+        uvicorn_config={"server_header": False},
         **opcoes_http(cfg.login),
     )
