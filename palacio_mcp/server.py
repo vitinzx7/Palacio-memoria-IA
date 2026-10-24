@@ -12,9 +12,10 @@ from fastmcp.server.auth import AuthProvider
 from fastmcp.server.middleware import AuthMiddleware
 from mcp.types import ToolAnnotations
 from pydantic import Field
+from starlette.middleware import Middleware
 
 from . import acervo, config, gravador
-from .autenticacao import provedor_github, so_o_usuario
+from .autenticacao import LimiteDeLogin, provedor_github, so_o_usuario
 
 DESCRICAO_LER_INDICE = (
     "Consulte antes de responder sobre os projetos, estudos ou padrões do usuário; "
@@ -134,6 +135,7 @@ def opcoes_http(login: config.Login) -> dict:
         "host_origin_protection": True,
         "allowed_hosts": [login.host],
         "allowed_origins": [login.origem],
+        "middleware": [Middleware(LimiteDeLogin)],
     }
 
 

@@ -1,5 +1,7 @@
 """Login com GitHub (autenticação: quem é) e lista de permitidos (autorização: se pode)."""
 
+import time
+from collections import deque
 from pathlib import Path
 
 import httpx2
@@ -14,6 +16,8 @@ from key_value.aio.stores.filetree import (
     FileTreeV1KeySanitizationStrategy,
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
+from starlette.responses import PlainTextResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .config import Login
 
@@ -21,6 +25,47 @@ from .config import Login
 # perfil do GitHub com o token guardado.
 ESCOPOS = ["read:user"]
 NAO_PERMITIDO = "acesso negado: este usuário do GitHub não está na lista de permitidos do palácio"
+# Rotas do login que respondem sem token e gravam em .dados. Um login completo
+# usa 5 requisições; 60 por hora dá folga para uns 12 logins.
+ROTAS_DE_LOGIN = frozenset({"/register", "/authorize", "/consent", "/auth/callback", "/token"})
+LOGINS_POR_HORA = 60
+
+
+class LimiteDeLogin:
+    """Middleware ASGI: limita as rotas de login, somadas, a LOGINS_POR_HORA.
+
+    Sem limite, um robô enche o disco: o registro de cliente (DCR, que o
+    FastMCP deixa sempre ligado) nunca vence, e o que vence só sai do disco
+    quando alguém relê a chave. O /mcp fica de fora: quem já entrou não é
+    afetado. O limite é global, e não por IP, porque o que ele protege é o
+    disco; o custo é que um robô insistente pode adiar um login novo seu.
+    """
+
+    def __init__(
+        self, app: ASGIApp, maximo: int | None = None, janela: float = 3600.0, relogio=time.monotonic
+    ):
+        self.app = app
+        self.maximo = LOGINS_POR_HORA if maximo is None else maximo
+        self.janela = janela
+        self.relogio = relogio
+        self.pedidos: deque[float] = deque()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["path"] in ROTAS_DE_LOGIN:
+            agora = self.relogio()
+            while self.pedidos and agora - self.pedidos[0] >= self.janela:
+                self.pedidos.popleft()
+            if len(self.pedidos) >= self.maximo:
+                espera = int(self.janela - (agora - self.pedidos[0])) + 1
+                resposta = PlainTextResponse(
+                    "muitas tentativas de login; tente mais tarde",
+                    status_code=429,
+                    headers={"Retry-After": str(espera)},
+                )
+                await resposta(scope, receive, send)
+                return
+            self.pedidos.append(agora)
+        await self.app(scope, receive, send)
 
 
 def armazenamento(pasta: Path, segredo: str) -> FernetEncryptionWrapper:
