@@ -71,6 +71,66 @@ def instalar_filtro_do_log_de_acesso() -> None:
         logger.addFilter(LogDeAcessoSemValores())
 
 
+# O que mexe no terminal de quem lê o log: controle C0 (menos \n e \t), DEL,
+# C1 e as marcas que invertem a direção do texto.
+CONTROLE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def _sem_controle(texto: str) -> str:
+    return CONTROLE.sub(lambda m: f"\\u{ord(m.group()):04x}", texto)
+
+
+class SaidaSemControle:
+    """stdout/stderr do servidor, que viram o log, sem caracteres de controle.
+
+    O log leva texto que vem de fora (ex.: o state de um /auth/callback
+    inválido). Um escape ANSI ali age no terminal de quem dá tail no log:
+    cor, cursor e, no Kitty, até a área de transferência (OSC 52).
+    """
+
+    def __init__(self, destino):
+        self._destino = destino
+
+    def write(self, texto: str) -> int:
+        self._destino.write(_sem_controle(texto))
+        return len(texto)
+
+    def writelines(self, linhas) -> None:
+        for linha in linhas:
+            self.write(linha)
+
+    def __getattr__(self, nome):
+        return getattr(self._destino, nome)
+
+
+def _uma_linha_por_registro(fabrica):
+    """Quebra de linha dentro da mensagem vira \\n: texto de fora não forja linha nova no log."""
+
+    def criar(*args, **kwargs):
+        registro = fabrica(*args, **kwargs)
+        try:
+            mensagem = registro.getMessage()
+        except Exception:
+            return registro  # o próprio logging trata o erro de formatação
+        if "\n" in mensagem or "\r" in mensagem:
+            registro.msg = mensagem.replace("\r", "\\r").replace("\n", "\\n")
+            registro.args = None
+        return registro
+
+    criar.palacio = True
+    return criar
+
+
+def instalar_log_seguro() -> None:
+    for nome in ("stdout", "stderr"):
+        saida = getattr(sys, nome)
+        if not isinstance(saida, SaidaSemControle):
+            setattr(sys, nome, SaidaSemControle(saida))
+    fabrica = logging.getLogRecordFactory()
+    if not getattr(fabrica, "palacio", False):
+        logging.setLogRecordFactory(_uma_linha_por_registro(fabrica))
+
+
 def criar_servidor(
     raiz: Path,
     autenticacao: AuthProvider | None = None,
@@ -145,6 +205,7 @@ def opcoes_http(login: config.Login) -> dict:
 
 
 def main() -> None:
+    instalar_log_seguro()
     _log_sem_argumentos()  # antes de criar o provedor, que também registra no log
     instalar_filtro_do_log_de_acesso()
     try:
