@@ -83,6 +83,17 @@ def test_recusa_configuracao_invalida(env):
         config.carregar(env)
 
 
+def test_id_do_github_e_opcional():
+    assert config.carregar_login(LOGIN).id_github is None
+    assert config.carregar_login({**LOGIN, "PALACIO_GITHUB_USER_ID": "123456789"}).id_github == "123456789"
+
+
+@pytest.mark.parametrize("valor", ["abc", "0", "-1", "12 34", "1" * 21])
+def test_recusa_id_do_github_invalido(valor):
+    with pytest.raises(ValueError):
+        config.carregar_login({**LOGIN, "PALACIO_GITHUB_USER_ID": valor})
+
+
 def test_http_so_vale_no_loopback():
     login = config.carregar_login({**LOGIN, "PALACIO_BASE_URL": "http://127.0.0.1:8765"})
     assert login.host == "127.0.0.1"

@@ -82,6 +82,7 @@ chmod 600 .env
 | `PALACIO_GITHUB_USER` | obrigatória | o único usuário do GitHub que pode usar as ferramentas |
 | `PALACIO_GITHUB_CLIENT_ID` | obrigatória | do OAuth App |
 | `PALACIO_GITHUB_CLIENT_SECRET` | obrigatória | do OAuth App; só no `.env` |
+| `PALACIO_GITHUB_USER_ID` | vazia | ID numérico do usuário (`curl -s https://api.github.com/users/<usuário>` mostra em `"id"`); com ele, a lista de permitidos confere nome **e** ID |
 | `PALACIO_REDIRECTS` | `https://claude.ai/api/mcp/auth_callback` | endereços de volta aceitos para clientes MCP, separados por vírgula |
 | `PALACIO_DIR` | `~/palacio` | pasta do acervo |
 | `PALACIO_PORT` | `8765` | porta HTTP (1024 a 65535) |
@@ -101,9 +102,11 @@ Ordem: primeiro o servidor, depois o Funnel.
    ```bash
    cd ~/palacio-mcp
    mkdir -p logs
-   setsid nohup .venv/bin/python -m palacio_mcp >> logs/servidor.log 2>&1 < /dev/null &
+   (umask 077; setsid nohup .venv/bin/python -m palacio_mcp >> logs/servidor.log 2>&1 < /dev/null &)
    ```
 
+   - `( ... )`: roda num subshell. O `umask 077` (arquivos novos só para
+     você, como o log) vale só ali dentro e não fica no seu terminal.
    - `nohup`: ignora o sinal de "terminal fechou" (SIGHUP).
    - `setsid`: põe o processo numa sessão própria, sem terminal; ele não morre
      junto com a sessão do terminal.
@@ -164,7 +167,9 @@ sudo tailscale funnel --https=443 off                                    # Funne
 ```
 
 O log do servidor registra o IP público de quem bateu (o Funnel repassa o IP
-de origem). Fica em `logs/`, fora do git.
+de origem). Fica em `logs/`, fora do git. Os valores da query string viram `*`
+(`/auth/callback?code=*&state=*`), porque no login ela leva o código que o
+GitHub manda.
 
 ## Subir no boot com systemd (proposta, não instalada)
 
@@ -194,6 +199,9 @@ não precisa de serviço: com `--bg`, o tailscaled já o recria no boot.
 ## Conector no claude.ai
 
 - URL do conector: `https://meu-pc.<tailnet>.ts.net/mcp` (com `/mcp` no fim).
+- Autenticação: **Entrar agora**. Cliente OAuth: **Usar a identidade publicada
+  do Claude** (CIMD): o servidor baixa e confere o documento do cliente em
+  `https://claude.ai/oauth/mcp-oauth-client-metadata`. Cabeçalhos: nenhum.
 - O claude.ai descobre o login sozinho pelo `401`. Na primeira conexão
   aparecem duas telas: a de consentimento do servidor (mostra qual cliente
   pede acesso) e a de autorização do GitHub (`Palácio de Memória`).
@@ -228,12 +236,40 @@ não precisa de serviço: com `--bg`, o tailscaled já o recria no boot.
   inválido, a resposta é `401`.
 - **Autorização (se pode):** `AuthMiddleware` com a checagem `so_o_usuario`,
   que roda em toda chamada de ferramenta: o `login` do GitHub tem que ser o
-  `PALACIO_GITHUB_USER`. Qualquer outro usuário, mesmo autenticado, não vê as
-  ferramentas e recebe "acesso negado" se chamar uma.
+  `PALACIO_GITHUB_USER` e, se `PALACIO_GITHUB_USER_ID` estiver no `.env`, o ID
+  também. Qualquer outro usuário, mesmo autenticado, não vê as ferramentas e
+  recebe "acesso negado" se chamar uma.
 - A tela de consentimento do FastMCP fica ligada: ela mostra qual cliente está
   pedindo acesso antes de ir para o GitHub.
-- Tokens e registros de cliente ficam em `.dados/oauth/`, cifrados com chave
-  derivada do client secret. Trocar o secret só obriga a fazer login de novo.
+- Tokens e registros de cliente ficam em `.dados/oauth/` (pastas 700),
+  cifrados com chave derivada do client secret. Trocar o secret só obriga a
+  fazer login de novo.
+- A verificação do token no GitHub fica 5 minutos em cache. Sem cache eram
+  duas chamadas ao GitHub (~0,25 s cada) em cada requisição ao `/mcp`.
+- As rotas de login que respondem sem token (`/register`, `/authorize`,
+  `/consent`, `/auth/callback`, `/token`) aceitam 60 requisições por hora,
+  somadas; acima disso, `429`. O `/mcp` não entra no limite.
+
+### Cortar o acesso
+
+| Situação | O que fazer | Quando para de valer |
+| --- | --- | --- |
+| Suspeita de token roubado | github.com > Settings > Applications > **Authorized OAuth Apps** > `Palácio de Memória` > Revoke | em até 5 min (cache) |
+| Urgente, todo mundo para fora | parar o servidor, `rm -rf .dados/oauth`, subir de novo; o claude.ai vai pedir login outra vez | na hora |
+| `.env` vazou | no OAuth App, **Generate a new client secret** e apagar o antigo; trocar no `.env`; `rm -rf .dados/oauth`; reiniciar; e revogar o app (primeira linha). Com o secret, dá para assinar tokens do servidor e abrir o `.dados` | na hora |
+
+### Riscos conhecidos
+
+- O OAuth App do GitHub não devolve refresh token, então o token que o
+  claude.ai recebe vale 1 ano. O que segura é a verificação no GitHub a cada
+  requisição (até 5 min de cache): revogar o app no GitHub corta.
+- O FastMCP deixa o registro de cliente (DCR) sempre ligado, sem opção para
+  desligar. O limite de 60 por hora segura o volume, mas cada registro fica em
+  `.dados/oauth` para sempre, e o que vence só sai do disco quando é relido.
+  Vigiar com `du -sh .dados`; para limpar, o mesmo "todo mundo para fora"
+  acima.
+- O log guarda IPs de quem bateu (dado pessoal): ele fica fora do git e só o
+  dono lê.
 
 ### Host do túnel
 
@@ -308,5 +344,5 @@ curl -s -o /dev/null -w "%{http_code}\n" $H -H "Host: evil.example" -d '{}' http
 curl -s http://127.0.0.1:8765/.well-known/oauth-authorization-server                                  # metadados do login
 ```
 
-Chamar as ferramentas exige login de verdade com o GitHub, que fica para o
-teste de fora.
+Chamar as ferramentas exige login de verdade com o GitHub: o teste é pelo
+conector do claude.ai.

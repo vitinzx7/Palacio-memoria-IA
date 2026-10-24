@@ -18,8 +18,10 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth.oauth_proxy import upstream
 from fastmcp.utilities.tests import asgi_server
+from starlette.responses import PlainTextResponse
 
-from palacio_mcp.autenticacao import NAO_PERMITIDO, provedor_github
+from palacio_mcp import autenticacao
+from palacio_mcp.autenticacao import NAO_PERMITIDO, LimiteDeLogin, provedor_github
 from palacio_mcp.config import CALLBACK_CLAUDE, Login
 from palacio_mcp.server import criar_servidor, opcoes_http
 
@@ -31,8 +33,13 @@ LOGIN = Login(
     client_id="Ov23liTESTE",
     client_secret=SEGREDO,
 )
-USUARIOS = {"gho_dono": {"id": 101, "login": "dono-teste"}, "gho_outro": {"id": 202, "login": "outro-usuario"}}
-CODIGOS = {"codigo-dono": "gho_dono", "codigo-outro": "gho_outro"}
+USUARIOS = {
+    "gho_dono": {"id": 101, "login": "dono-teste"},
+    "gho_outro": {"id": 202, "login": "outro-usuario"},
+    # Outra conta que pegou o nome depois de uma renomeação: mesmo login, outro ID.
+    "gho_impostor": {"id": 999, "login": "Dono-Teste"},
+}
+CODIGOS = {"codigo-dono": "gho_dono", "codigo-outro": "gho_outro", "codigo-impostor": "gho_impostor"}
 TRES_FERRAMENTAS = {"ler_indice", "ler_arquivo", "adicionar_ao_diario"}
 
 
@@ -83,9 +90,9 @@ async def github(monkeypatch):
 
 
 @asynccontextmanager
-async def servidor(palacio, pasta_dados, github, usuario="dono-teste", login=LOGIN):
+async def servidor(palacio, pasta_dados, github, usuario="dono-teste", login=LOGIN, id_permitido=None):
     provedor = provedor_github(login, pasta_dados, http_client=github.cliente_da_api)
-    mcp = criar_servidor(palacio, provedor, usuario)
+    mcp = criar_servidor(palacio, provedor, usuario, id_permitido)
     async with asgi_server(mcp, **opcoes_http(login)) as rodando:
         yield rodando
 
@@ -333,3 +340,79 @@ async def test_sem_o_nome_do_funnel_na_lista_o_tunel_recebe_421(palacio, tmp_pat
         async with rodando.http_client(headers=CABECALHOS_MCP) as http:
             r = await http.post("/mcp", json=INITIALIZE, headers={"Host": "meu-pc.tail1234.ts.net"})
     assert r.status_code == 421
+
+
+class Relogio:
+    def __init__(self):
+        self.agora = 0.0
+
+    def __call__(self):
+        return self.agora
+
+
+async def test_limite_de_login_responde_429_e_libera_depois_da_janela():
+    async def app(scope, receive, send):
+        await PlainTextResponse("ok")(scope, receive, send)
+
+    relogio = Relogio()
+    limite = LimiteDeLogin(app, maximo=3, janela=60, relogio=relogio)
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=limite), base_url="http://t") as http:
+        for rota in ("/register", "/authorize", "/consent"):
+            assert (await http.post(rota)).status_code == 200
+        bloqueado = await http.get("/auth/callback")
+        assert bloqueado.status_code == 429
+        assert bloqueado.headers["retry-after"] == "61"
+        assert (await http.post("/mcp")).status_code == 200  # fora das rotas de login
+        relogio.agora = 60
+        assert (await http.post("/token")).status_code == 200
+
+
+async def test_servidor_real_aplica_o_limite_so_nas_rotas_de_login(palacio, tmp_path, github, monkeypatch):
+    monkeypatch.setattr(autenticacao, "LOGINS_POR_HORA", 2)
+    corpo = {"redirect_uris": [CALLBACK_CLAUDE], "token_endpoint_auth_method": "none"}
+    async with servidor(palacio, tmp_path / "dados", github) as rodando:
+        async with rodando.http_client(headers=CABECALHOS_MCP) as http:
+            status = [(await http.post("/register", json=corpo)).status_code for _ in range(3)]
+            mcp = await http.post("/mcp", json=INITIALIZE)
+    assert status == [201, 201, 429]
+    assert mcp.status_code == 401
+
+
+async def test_verificacao_no_github_fica_em_cache_entre_as_chamadas(palacio, tmp_path, github):
+    async with servidor(palacio, tmp_path / "dados", github) as rodando:
+        token = await entrar(rodando, "codigo-dono", [])
+        consultas_antes = len(github.pedidos)
+        async with rodando.client(auth=token) as cliente:  # initialize + listagem
+            await cliente.list_tools()
+            for _ in range(5):
+                await cliente.call_tool("ler_indice")
+    na_api = [p for p in github.pedidos[consultas_antes:] if p.url.host == "api.github.com"]
+    # Sem cache seriam 2 chamadas (/user e /user/repos) por requisição ao /mcp.
+    assert len(na_api) <= 2
+
+
+async def test_com_o_id_configurado_o_mesmo_nome_de_outra_conta_nao_entra(palacio, tmp_path, github):
+    async with servidor(palacio, tmp_path / "dados", github, id_permitido="101") as rodando:
+        impostor = await entrar(rodando, "codigo-impostor", [])
+        async with rodando.client(auth=impostor) as cliente:
+            assert await cliente.list_tools() == []
+            with pytest.raises(ToolError) as erro:
+                await cliente.call_tool("ler_indice")
+            assert NAO_PERMITIDO in str(erro.value)
+        dono = await entrar(rodando, "codigo-dono", [])
+        async with rodando.client(auth=dono) as cliente:
+            assert {f.name for f in await cliente.list_tools()} == TRES_FERRAMENTAS
+
+
+async def test_controle_sem_o_id_so_o_nome_e_conferido(palacio, tmp_path, github):
+    # Mostra o buraco que o ID fecha: sem ele, a outra conta com o mesmo nome entra.
+    async with servidor(palacio, tmp_path / "dados", github) as rodando:
+        impostor = await entrar(rodando, "codigo-impostor", [])
+        async with rodando.client(auth=impostor) as cliente:
+            assert {f.name for f in await cliente.list_tools()} == TRES_FERRAMENTAS
+
+
+def test_pastas_de_dados_so_do_dono(tmp_path, github):
+    provedor_github(LOGIN, tmp_path / "dados", http_client=github.cliente_da_api)
+    for pasta in (tmp_path / "dados", tmp_path / "dados" / "oauth"):
+        assert pasta.stat().st_mode & 0o777 == 0o700

@@ -23,6 +23,7 @@ PASTA_DADOS = PROJETO / ".dados"
 
 # Regra de nome do GitHub: letras, números e hífen simples, até 39 caracteres.
 USUARIO_GITHUB = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}")
+ID_GITHUB = re.compile(r"[1-9][0-9]{0,19}")
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 VARIAVEIS_DE_LOGIN = (
     "PALACIO_BASE_URL",
@@ -39,6 +40,9 @@ class Login:
     client_id: str
     client_secret: str = field(repr=False)  # nunca aparece num print ou traceback
     redirects: tuple[str, ...] = (CALLBACK_CLAUDE,)
+    # O nome do GitHub pode ser reaproveitado por outra pessoa depois de uma
+    # renomeação; o ID numérico nunca muda. Opcional: sem ele, vale só o nome.
+    id_github: str | None = None
 
     @property
     def host(self) -> str:
@@ -80,6 +84,10 @@ def carregar_login(env: Mapping[str, str]) -> Login:
     if not USUARIO_GITHUB.fullmatch(env["PALACIO_GITHUB_USER"]):
         raise ValueError("PALACIO_GITHUB_USER não é um nome de usuário do GitHub válido")
 
+    id_github = env.get("PALACIO_GITHUB_USER_ID") or None
+    if id_github is not None and not ID_GITHUB.fullmatch(id_github):
+        raise ValueError("PALACIO_GITHUB_USER_ID precisa ser o número do usuário no GitHub")
+
     redirects = tuple(
         uri.strip() for uri in env.get("PALACIO_REDIRECTS", CALLBACK_CLAUDE).split(",") if uri.strip()
     )
@@ -89,6 +97,7 @@ def carregar_login(env: Mapping[str, str]) -> Login:
         client_id=env["PALACIO_GITHUB_CLIENT_ID"],
         client_secret=env["PALACIO_GITHUB_CLIENT_SECRET"],
         redirects=redirects,
+        id_github=id_github,
     )
 
 
