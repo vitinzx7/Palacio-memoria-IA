@@ -1,0 +1,45 @@
+# Proposta de serviço systemd para o palacio-mcp. NÃO está instalado.
+# Como instalar (precisa de sudo): ver "Subir no boot com systemd" no README.
+
+[Unit]
+Description=Palácio de Memória: servidor MCP (só em 127.0.0.1:8765)
+After=network.target
+
+[Service]
+Type=simple
+User=vitinzx
+Group=vitinzx
+WorkingDirectory=/home/vitinzx/Área de trabalho/PalacioDeMemoria/palacio-mcp
+ExecStart="/home/vitinzx/Área de trabalho/PalacioDeMemoria/palacio-mcp/.venv/bin/python" -m palacio_mcp
+# Reinicia se cair (saída com erro ou morte por sinal), 5 s depois.
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# O log vai para o journal: journalctl -u palacio-mcp
+
+# Endurecimento: a home fica só leitura, e o processo só escreve onde precisa.
+# eu/ e padroes/ ficam fora da lista, então nem um bug no código grava lá.
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths=/home/vitinzx/palacio/projetos "/home/vitinzx/Área de trabalho/PalacioDeMemoria/palacio-mcp/.dados"
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Rede: IPv4/IPv6 (escutar no loopback e falar com a API do GitHub) e socket local.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

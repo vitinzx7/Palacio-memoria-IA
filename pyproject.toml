@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# Temporários e cache dentro do projeto, não em /tmp.
+addopts = "--basetemp=.pytest-tmp -p no:cacheprovider"
