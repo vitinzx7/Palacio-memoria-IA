@@ -29,6 +29,7 @@ NAO_PERMITIDO = "acesso negado: este usuário do GitHub não está na lista de p
 # usa 5 requisições; 60 por hora dá folga para uns 12 logins.
 ROTAS_DE_LOGIN = frozenset({"/register", "/authorize", "/consent", "/auth/callback", "/token"})
 LOGINS_POR_HORA = 60
+CACHE_DO_GITHUB = 300  # segundos que a verificação do token no GitHub fica guardada
 
 
 class LimiteDeLogin:
@@ -85,7 +86,8 @@ def armazenamento(pasta: Path, segredo: str) -> FernetEncryptionWrapper:
 def provedor_github(
     login: Login, pasta_dados: Path, http_client: httpx2.AsyncClient | None = None
 ) -> GitHubProvider:
-    """http_client só é passado nos testes, para trocar a API do GitHub por uma falsa."""
+    """Nos testes, http_client troca a API do GitHub por uma falsa. No servidor,
+    um cliente só é reaproveitado em todas as verificações (conexão já aberta)."""
     return GitHubProvider(
         client_id=login.client_id,
         client_secret=login.client_secret,
@@ -93,7 +95,11 @@ def provedor_github(
         required_scopes=ESCOPOS,
         allowed_client_redirect_uris=list(login.redirects),
         client_storage=armazenamento(pasta_dados / "oauth", login.client_secret),
-        http_client=http_client,
+        # Cada requisição ao /mcp conferia o token no GitHub: duas chamadas
+        # seguidas, uns 0,25 s cada. O cache guarda o resultado; o custo é que
+        # um token revogado no GitHub leva até esse tempo para parar de valer.
+        cache_ttl_seconds=CACHE_DO_GITHUB,
+        http_client=http_client or httpx2.AsyncClient(timeout=10),
     )
 
 

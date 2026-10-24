@@ -371,3 +371,16 @@ async def test_servidor_real_aplica_o_limite_so_nas_rotas_de_login(palacio, tmp_
             mcp = await http.post("/mcp", json=INITIALIZE)
     assert status == [201, 201, 429]
     assert mcp.status_code == 401
+
+
+async def test_verificacao_no_github_fica_em_cache_entre_as_chamadas(palacio, tmp_path, github):
+    async with servidor(palacio, tmp_path / "dados", github) as rodando:
+        token = await entrar(rodando, "codigo-vitin", [])
+        consultas_antes = len(github.pedidos)
+        async with rodando.client(auth=token) as cliente:  # initialize + listagem
+            await cliente.list_tools()
+            for _ in range(5):
+                await cliente.call_tool("ler_indice")
+    na_api = [p for p in github.pedidos[consultas_antes:] if p.url.host == "api.github.com"]
+    # Sem cache seriam 2 chamadas (/user e /user/repos) por requisição ao /mcp.
+    assert len(na_api) <= 2
