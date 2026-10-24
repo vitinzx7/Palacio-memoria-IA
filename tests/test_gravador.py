@@ -1,0 +1,207 @@
+import fcntl
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from palacio_mcp import gravador
+from palacio_mcp.acervo import AcessoNegado
+
+AGORA = datetime(2026, 10, 23, 21, 0)
+RAIZ_DO_PROJETO = Path(__file__).resolve().parent.parent
+# Montado em tempo de execução para o token falso não ficar escrito no código.
+TOKEN_FALSO = "ghp_" + "A1b2C3d4" * 4 + "E5f6"
+
+
+def foto(pasta: Path) -> dict[str, bytes]:
+    """Conteúdo de todo arquivo comum abaixo da pasta, sem seguir links."""
+    arquivos = {}
+    for atual, _, nomes in os.walk(pasta):
+        for nome in nomes:
+            caminho = Path(atual) / nome
+            if caminho.is_file() and not caminho.is_symlink():
+                arquivos[str(caminho.relative_to(pasta))] = caminho.read_bytes()
+    return arquivos
+
+
+def acrescentar(palacio, projeto, texto, origem="terminal"):
+    return gravador.acrescentar(palacio, projeto, texto, origem, agora=AGORA)
+
+
+def test_acrescimo_normal(palacio):
+    cabecalho = acrescentar(palacio, "palacio", "- Mudei: x\n- Decidi: y")
+    assert cabecalho == "## 2026-10-23 21:00 [terminal]"
+    assert (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8") == (
+        "# Diário: palacio\n\n## 2026-10-23 21:00 [terminal]\n- Mudei: x\n- Decidi: y\n"
+    )
+
+
+def test_cria_pasta_e_arquivo_do_projeto_novo(palacio):
+    acrescentar(palacio, "novo-1", "- Mudei: comecei", origem="navegador")
+    assert (palacio / "projetos/novo-1/diario.md").read_text(encoding="utf-8") == (
+        "# Diário: novo-1\n\n## 2026-10-23 21:00 [navegador]\n- Mudei: comecei\n"
+    )
+
+
+def test_conteudo_anterior_fica_intacto_byte_a_byte(palacio):
+    diario = palacio / "projetos/palacio/diario.md"
+    antes = diario.read_bytes()
+    for numero in range(5):
+        acrescentar(palacio, "palacio", f"- Mudei: passo {numero}")
+        agora = diario.read_bytes()
+        assert agora.startswith(antes)
+        antes = agora
+    assert diario.read_text(encoding="utf-8").count("## 2026-10-23 21:00 [terminal]") == 5
+
+
+def test_diario_sem_quebra_de_linha_no_fim(palacio):
+    diario = palacio / "projetos/palacio/diario.md"
+    diario.write_bytes(b"# Di\xc3\xa1rio: palacio\n\n## velho\n- Mudei: a")
+    antes = diario.read_bytes()
+    acrescentar(palacio, "palacio", "- Mudei: b")
+    assert diario.read_bytes() == antes + b"\n\n## 2026-10-23 21:00 [terminal]\n- Mudei: b\n"
+
+
+@pytest.mark.parametrize(
+    "projeto",
+    ["../eu", "..", "eu/../x", "Palacio", "meu projeto", "a/b", "a\\b", "", "-x", "x\n", "ação", "a" * 65],
+)
+def test_recusa_nome_de_projeto_invalido(palacio, tmp_path, projeto):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match="nome de projeto inválido"):
+        acrescentar(palacio, projeto, "- Mudei: x")
+    assert foto(tmp_path) == antes
+
+
+def links_para_lugares_proibidos(palacio: Path, tmp_path: Path) -> None:
+    projetos = palacio / "projetos"
+    (projetos / "link-eu").symlink_to(palacio / "eu", target_is_directory=True)
+    (projetos / "link-padroes").symlink_to(palacio / "padroes", target_is_directory=True)
+    (projetos / "link-conversas").symlink_to(projetos / "palacio/conversas", target_is_directory=True)
+    (projetos / "link-fora").symlink_to(tmp_path / "fora", target_is_directory=True)
+    (projetos / "disfarce").mkdir()
+    (projetos / "disfarce/diario.md").symlink_to(palacio / "eu/mestre.md")
+    (projetos / "duro").mkdir()
+    os.link(palacio / "padroes/regras.md", projetos / "duro/diario.md")
+
+
+@pytest.mark.parametrize(
+    ("projeto", "motivo"),
+    [
+        ("link-eu", "eu/, padroes/ nem conversas/"),
+        ("link-padroes", "eu/, padroes/ nem conversas/"),
+        ("link-conversas", "eu/, padroes/ nem conversas/"),
+        ("disfarce", "eu/, padroes/ nem conversas/"),
+        ("link-fora", "fora do palácio"),
+        ("duro", "sem link"),
+    ],
+)
+def test_recusa_gravar_em_eu_padroes_conversas_ou_fora(palacio, tmp_path, projeto, motivo):
+    links_para_lugares_proibidos(palacio, tmp_path)
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match=motivo):
+        acrescentar(palacio, projeto, "- Mudei: tentei gravar onde não pode")
+    assert foto(tmp_path) == antes
+
+
+def test_recusa_pasta_projetos_que_e_link(palacio, tmp_path):
+    (palacio / "projetos").rename(tmp_path / "projetos-de-verdade")
+    (palacio / "projetos").symlink_to(palacio / "eu", target_is_directory=True)
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado):
+        acrescentar(palacio, "x", "- Mudei: x")
+    assert foto(tmp_path) == antes
+    assert not (palacio / "eu/x").exists()
+
+
+def test_recusa_token_falso_sem_repetir_o_token(palacio, tmp_path):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado) as erro:
+        acrescentar(palacio, "palacio", f"- Decidi: usar o token {TOKEN_FALSO}")
+    mensagem = str(erro.value)
+    assert "token do GitHub (linha 1)" in mensagem
+    assert TOKEN_FALSO not in mensagem and "A1b2C3d4" not in mensagem
+    assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize(
+    ("texto", "motivo"),
+    [
+        ("", "texto vazio"),
+        ("   \n  ", "texto vazio"),
+        ("x" * 4001, "longo demais"),
+        ("- Mudei: \x1b[31mvermelho", "caractere de controle"),
+        ("- Mudei: g​hp_", "caractere de controle"),
+        ("- Mudei: a\x00b", "caractere de controle"),
+        ("- Mudei: x\n## 2020-01-01 00:00 [terminal]\n- Mudei: forjado", "linha começando com #"),
+        ("- Mudei: x\n   # título", "linha começando com #"),
+    ],
+)
+def test_recusa_texto_invalido(palacio, tmp_path, texto, motivo):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match=motivo):
+        acrescentar(palacio, "palacio", texto)
+    assert foto(tmp_path) == antes
+
+
+def test_modo_de_acrescimo_impede_sobrescrever(palacio):
+    diario = palacio / "projetos/palacio/diario.md"
+    antes = diario.read_bytes()
+
+    fd = gravador.abrir_para_acrescimo(diario)
+    try:
+        flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+        assert flags & os.O_APPEND
+        assert flags & os.O_ACCMODE == os.O_WRONLY  # nem leitura+escrita
+        # Tenta sobrescrever o começo: volta para a posição 0 e escreve.
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.write(fd, b"SOBRESCRITO")
+    finally:
+        os.close(fd)
+
+    # O sistema operacional ignorou a posição e mandou a escrita para o fim.
+    assert diario.read_bytes() == antes + b"SOBRESCRITO"
+
+
+def test_sem_modo_de_acrescimo_a_mesma_tentativa_sobrescreve(tmp_path):
+    # Controle do teste acima: com um open comum ('r+'), seek(0) + write
+    # apaga o começo. É isso que o O_APPEND impede.
+    arquivo = tmp_path / "comum.md"
+    arquivo.write_bytes(b"entrada antiga\n")
+    with open(arquivo, "r+b") as f:
+        f.seek(0)
+        f.write(b"SOBRESCRITO")
+    assert arquivo.read_bytes() == b"SOBRESCRITOiga\n"
+
+
+def gravar_pelo_terminal(palacio, projeto, texto):
+    """Roda o gravador do jeito que a skill /registrar roda."""
+    return subprocess.run(
+        [sys.executable, "-m", "palacio_mcp.gravador", projeto],
+        input=texto,
+        capture_output=True,
+        text=True,
+        cwd=RAIZ_DO_PROJETO,
+        env={**os.environ, "PALACIO_DIR": str(palacio)},
+    )
+
+
+def test_linha_de_comando_grava_com_origem_terminal(palacio):
+    resultado = gravar_pelo_terminal(palacio, "palacio", "- Mudei: pela linha de comando\n")
+    assert resultado.returncode == 0, resultado.stderr
+    assert "gravado no fim de projetos/palacio/diario.md: ## " in resultado.stdout
+    texto = (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8")
+    assert texto.startswith("# Diário: palacio\n\n## ")
+    assert texto.endswith(" [terminal]\n- Mudei: pela linha de comando\n")
+
+
+def test_linha_de_comando_recusa_token_sem_repetir(palacio, tmp_path):
+    antes = foto(tmp_path)
+    resultado = gravar_pelo_terminal(palacio, "palacio", f"- Decidi: {TOKEN_FALSO}\n")
+    assert resultado.returncode == 1
+    assert "recusado: texto recusado inteiro" in resultado.stderr
+    assert TOKEN_FALSO not in resultado.stderr + resultado.stdout
+    assert foto(tmp_path) == antes
