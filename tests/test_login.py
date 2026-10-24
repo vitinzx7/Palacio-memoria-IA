@@ -410,3 +410,9 @@ async def test_controle_sem_o_id_so_o_nome_e_conferido(palacio, tmp_path, github
         impostor = await entrar(rodando, "codigo-impostor", [])
         async with rodando.client(auth=impostor) as cliente:
             assert {f.name for f in await cliente.list_tools()} == TRES_FERRAMENTAS
+
+
+def test_pastas_de_dados_so_do_dono(tmp_path, github):
+    provedor_github(LOGIN, tmp_path / "dados", http_client=github.cliente_da_api)
+    for pasta in (tmp_path / "dados", tmp_path / "dados" / "oauth"):
+        assert pasta.stat().st_mode & 0o777 == 0o700
