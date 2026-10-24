@@ -5,7 +5,12 @@ do sistema.
 """
 
 import posixpath
+import unicodedata
 from pathlib import Path, PurePosixPath, PureWindowsPath
+
+from . import arquivos
+
+LIMITE_LEITURA = 256 * 1024
 
 
 class AcessoNegado(Exception):
@@ -56,3 +61,37 @@ def ler_arquivo(raiz: Path, caminho: str) -> str:
 
 def ler_indice(raiz: Path) -> str:
     return ler_arquivo(raiz, "INDEX.md")
+
+
+def partes_codex(caminho: str) -> tuple[str, ...]:
+    """Escopo exato, sem normalização que transforme entrada proibida em permitida."""
+    if (
+        not isinstance(caminho, str)
+        or not caminho
+        or len(caminho) > 1024
+        or caminho.startswith(("/", "~"))
+        or "\\" in caminho
+        or "%" in caminho
+        or PureWindowsPath(caminho).drive
+        or any(unicodedata.category(c) in ("Cc", "Cf") for c in caminho)
+    ):
+        raise AcessoNegado("caminho não permitido")
+    partes = tuple(caminho.split("/"))
+    if (
+        any(p in ("", ".", "..") or p.casefold() == "conversas" for p in partes)
+        or PurePosixPath(caminho).suffix.casefold() != ".md"
+    ):
+        raise AcessoNegado("caminho não permitido")
+    return partes
+
+
+def ler_codex(raiz: Path, caminho: str) -> str:
+    partes = partes_codex(caminho)
+    # Reaproveita as guardas do acervo. A abertura seguinte não segue links e
+    # confere o descritor real, inclusive se algo mudou depois de resolver().
+    resolver(raiz, caminho)
+    try:
+        with arquivos.arquivo(raiz, partes) as fd:
+            return arquivos.ler_limitado(fd, LIMITE_LEITURA).decode("utf-8")
+    except (OSError, UnicodeError):
+        raise AcessoNegado("arquivo indisponível") from None

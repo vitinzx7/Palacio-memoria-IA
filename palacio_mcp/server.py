@@ -14,8 +14,9 @@ from mcp.types import ToolAnnotations
 from pydantic import Field
 from starlette.middleware import Middleware
 
-from . import acervo, config, gravador
+from . import acervo, config, gravador, porta_codex
 from .autenticacao import LimiteDeLogin, provedor_github, so_o_usuario
+from .tokens import Cadastro
 
 DESCRICAO_LER_INDICE = (
     "Consulte antes de responder sobre os projetos, estudos ou padrões do usuário; "
@@ -136,6 +137,8 @@ def criar_servidor(
     autenticacao: AuthProvider | None = None,
     usuario_permitido: str | None = None,
     id_permitido: str | None = None,
+    pasta_tokens: Path | None = None,
+    limites_codex: porta_codex.Limites | None = None,
 ) -> FastMCP:
     """Sem autenticacao, só para os testes em memória; o main() sempre passa as duas."""
     if (autenticacao is None) != (usuario_permitido is None):
@@ -149,6 +152,7 @@ def criar_servidor(
     # mask_error_details: erro inesperado (ex.: permissão negada, que cita o
     # caminho) vira mensagem genérica; só ToolError chega ao cliente com texto.
     mcp = FastMCP("palacio", auth=autenticacao, middleware=middleware, mask_error_details=True)
+    porta_codex.registrar(mcp, raiz, Cadastro(pasta_tokens if pasta_tokens is not None else config.PASTA_DADOS), limites_codex)
 
     # output_schema=None: devolve o texto uma vez só, sem a cópia {"result": ...}.
     @mcp.tool(description=DESCRICAO_LER_INDICE, annotations=SO_LEITURA, output_schema=None)
