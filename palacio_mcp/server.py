@@ -72,7 +72,10 @@ def instalar_filtro_do_log_de_acesso() -> None:
 
 
 def criar_servidor(
-    raiz: Path, autenticacao: AuthProvider | None = None, usuario_permitido: str | None = None
+    raiz: Path,
+    autenticacao: AuthProvider | None = None,
+    usuario_permitido: str | None = None,
+    id_permitido: str | None = None,
 ) -> FastMCP:
     """Sem autenticacao, só para os testes em memória; o main() sempre passa as duas."""
     if (autenticacao is None) != (usuario_permitido is None):
@@ -80,7 +83,9 @@ def criar_servidor(
     _log_sem_argumentos()
     # AuthMiddleware roda a checagem em toda chamada de ferramenta e esconde
     # as ferramentas da listagem de quem não passa.
-    middleware = [AuthMiddleware(auth=so_o_usuario(usuario_permitido))] if autenticacao else []
+    middleware = (
+        [AuthMiddleware(auth=so_o_usuario(usuario_permitido, id_permitido))] if autenticacao else []
+    )
     # mask_error_details: erro inesperado (ex.: permissão negada, que cita o
     # caminho) vira mensagem genérica; só ToolError chega ao cliente com texto.
     mcp = FastMCP("palacio", auth=autenticacao, middleware=middleware, mask_error_details=True)
@@ -147,7 +152,10 @@ def main() -> None:
     except ValueError as erro:
         sys.exit(f"configuração inválida: {erro}")
     autenticacao = provedor_github(cfg.login, config.PASTA_DADOS)
-    criar_servidor(cfg.palacio_dir, autenticacao, cfg.login.usuario_github).run(
+    servidor = criar_servidor(
+        cfg.palacio_dir, autenticacao, cfg.login.usuario_github, cfg.login.id_github
+    )
+    servidor.run(
         transport="http",
         host=config.HOST,
         port=cfg.porta,
