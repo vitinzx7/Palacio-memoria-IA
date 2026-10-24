@@ -103,13 +103,17 @@ def provedor_github(
     )
 
 
-def so_o_usuario(usuario: str) -> AuthCheck:
-    """Checagem do AuthMiddleware: o login do GitHub tem que ser o usuário configurado."""
+def so_o_usuario(usuario: str, id_github: str | None = None) -> AuthCheck:
+    """Checagem do AuthMiddleware: o login do GitHub tem que ser o usuário
+    configurado e, se houver, o ID numérico (claim "sub") também."""
     permitido = usuario.casefold()  # nome do GitHub não diferencia maiúscula
 
     def usuario_permitido(ctx: AuthContext) -> bool:
-        login = ctx.token.claims.get("login") if ctx.token else None
+        claims = ctx.token.claims if ctx.token else {}
+        login = claims.get("login")
         if not isinstance(login, str) or login.casefold() != permitido:
+            raise AuthorizationError(NAO_PERMITIDO)
+        if id_github is not None and str(claims.get("sub")) != id_github:
             raise AuthorizationError(NAO_PERMITIDO)
         return True
 
