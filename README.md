@@ -346,3 +346,54 @@ curl -s http://127.0.0.1:8765/.well-known/oauth-authorization-server            
 
 Chamar as ferramentas exige login de verdade com o GitHub: o teste é pelo
 conector do claude.ai.
+
+## Porta de leitura para o Codex
+
+Duas rotas só de leitura, com autenticação própria (não usam o login do
+GitHub): `GET /codex/indice` lista os arquivos que o token pode ler, e
+`GET /codex/arquivo?caminho=<arquivo>` devolve um deles. Fora do escopo do
+token a resposta é 403; sem token, 401; qualquer método que não seja GET/HEAD,
+405. O token de leitura não abre o `/mcp`.
+
+Tokens (o cadastro guarda só o hash, em `.dados/tokens.json`):
+
+```bash
+cd ~/palacio-mcp
+.venv/bin/python -m palacio_mcp.tokens criar codex --permitir projetos/palacio/contexto.md
+.venv/bin/python -m palacio_mcp.tokens listar
+.venv/bin/python -m palacio_mcp.tokens revogar codex     # vale na hora, sem reiniciar
+```
+
+O `criar` mostra o token uma vez só: copie direto para o Codex, nunca para
+chat, arquivo ou print. Para liberar outro arquivo, repita `--permitir`.
+
+### Configuração no Codex (ambiente cloud)
+
+Conferido na documentação em 2026-10-25 (learn.chatgpt.com, "Cloud
+environment" e "Internet access"):
+
+- Variáveis de ambiente do ambiente:
+  - `PALACIO_CODEX_URL` = `https://meu-pc.<tailnet>.ts.net` (sem `/mcp`);
+  - `PALACIO_CODEX_TOKEN` = o token. Precisa ser **variável de ambiente**, e
+    não segredo: segundo a documentação, segredos só existem no script de
+    setup e são removidos antes da fase do agente. Por isso o token tem escopo
+    mínimo e se revoga com um comando.
+- Internet do agente: **On**, lista de domínios **None** com o domínio
+  `meu-pc.<tailnet>.ts.net`, e métodos HTTP só `GET`, `HEAD` e `OPTIONS`.
+- No repositório em que o Codex trabalha, o cliente `scripts/palacio_codex.py`
+  (copie o arquivo se for outro repositório):
+
+  ```bash
+  python3 scripts/palacio_codex.py indice
+  python3 scripts/palacio_codex.py arquivo projetos/palacio/contexto.md
+  ```
+
+### Validação numa tarefa real do Codex
+
+O teste no notebook não prova o acesso pelo Codex. Numa tarefa:
+
+1. `indice` lista só `projetos/palacio/contexto.md`;
+2. `arquivo projetos/palacio/contexto.md` devolve o texto;
+3. `arquivo eu/mestre.md` sai com "memória não consultada: HTTP 403";
+4. depois de `tokens revogar codex` no notebook, `indice` sai com
+   "HTTP 401", sem reiniciar o servidor.
