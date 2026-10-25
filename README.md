@@ -374,10 +374,11 @@ environment" e "Internet access"):
 
 - Variáveis de ambiente do ambiente:
   - `PALACIO_CODEX_URL` = `https://meu-pc.<tailnet>.ts.net` (sem `/mcp`);
-  - `PALACIO_CODEX_TOKEN` = o token. Precisa ser **variável de ambiente**, e
-    não segredo: segundo a documentação, segredos só existem no script de
-    setup e são removidos antes da fase do agente. Por isso o token tem escopo
-    mínimo e se revoga com um comando.
+- O token vai em Settings > Codex Cloud > **Personal vault**, como **network
+  secret** `PALACIO_CODEX_TOKEN`, ligado ao ambiente. A tarefa recebe só um
+  marcador, e o proxy do Codex troca pelo token real nas requisições HTTPS para
+  os domínios liberados, então nem o agente vê o valor. Não use "secret" comum
+  (só existe no setup) nem variável de ambiente (o agente veria o token).
 - Internet do agente: **On**, lista de domínios **None** com o domínio
   `meu-pc.<tailnet>.ts.net`, e métodos HTTP só `GET`, `HEAD` e `OPTIONS`.
 - No repositório em que o Codex trabalha, o cliente `scripts/palacio_codex.py`
