@@ -40,9 +40,9 @@ def test_acrescimo_normal(palacio):
 
 
 def test_cria_pasta_e_arquivo_do_projeto_novo(palacio):
-    acrescentar(palacio, "novo-1", "- Mudei: comecei", origem="navegador")
+    acrescentar(palacio, "novo-1", "- Mudei: comecei", origem="claude-web")
     assert (palacio / "projetos/novo-1/diario.md").read_text(encoding="utf-8") == (
-        "# Diário: novo-1\n\n## 2026-10-23 21:00 [navegador]\n- Mudei: comecei\n"
+        "# Diário: novo-1\n\n## 2026-10-23 21:00 [claude-web]\n- Mudei: comecei\n"
     )
 
 
@@ -213,11 +213,11 @@ def estudar(palacio, tema, texto, origem="gpt"):
 
 def test_estudo_cria_tema_novo_e_depois_so_acrescenta(palacio):
     assert estudar(palacio, "linux-logs", "- journalctl -u ssh") == ("## 2026-10-23 21:00 [gpt]", True)
-    assert estudar(palacio, "linux-logs", "- auth.log", "navegador") == ("## 2026-10-23 21:00 [navegador]", False)
+    assert estudar(palacio, "linux-logs", "- auth.log", "claude-web") == ("## 2026-10-23 21:00 [claude-web]", False)
     assert (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8") == (
         "# Estudo: linux-logs\n\n"
         "## 2026-10-23 21:00 [gpt]\n- journalctl -u ssh\n\n"
-        "## 2026-10-23 21:00 [navegador]\n- auth.log\n"
+        "## 2026-10-23 21:00 [claude-web]\n- auth.log\n"
     )
 
 

@@ -32,8 +32,8 @@ def importar(repo: Path, raiz: Path, projeto: str) -> bool:
         print("cancelado; nada foi gravado")
         return False
     # Usa a mesma cópia validada e exibida, sem reler um repo que pode ter mudado.
-    gravador.acrescentar(raiz, projeto, texto, "codex")
-    print("nota acrescentada ao diário com origem [codex]")
+    gravador.acrescentar(raiz, projeto, texto, "codex-web")
+    print("nota acrescentada ao diário com origem [codex-web]")
     return True
 
 

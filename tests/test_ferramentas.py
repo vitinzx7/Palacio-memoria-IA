@@ -123,14 +123,14 @@ async def test_erro_inesperado_nao_vaza_detalhe(cliente, tmp_path, palacio):
     assert "Permission" not in mensagem and "diario.md" not in mensagem
 
 
-async def test_adicionar_ao_diario_grava_com_origem_navegador(cliente, palacio):
+async def test_adicionar_ao_diario_grava_com_origem_claude_web(cliente, palacio):
     resultado = await cliente.call_tool(
-        "adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: pelo navegador"}
+        "adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: pelo claude.ai"}
     )
     assert texto(resultado).startswith("Entrada gravada no fim de projetos/palacio/diario.md: ## ")
     diario = (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8")
     assert diario.startswith("# Diário: palacio\n\n## ")
-    assert diario.endswith(" [navegador]\n- Mudei: pelo navegador\n")
+    assert diario.endswith(" [claude-web]\n- Mudei: pelo claude.ai\n")
 
 
 async def test_adicionar_ao_estudo_cria_o_tema_e_depois_so_acrescenta(cliente, palacio):
@@ -140,8 +140,8 @@ async def test_adicionar_ao_estudo_cria_o_tema_e_depois_so_acrescenta(cliente, p
     assert texto(segunda).startswith("Entrada gravada no fim de estudo/linux-logs/notas.md: ## ")
     notas = (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8")
     assert notas.startswith("# Estudo: linux-logs\n\n## ")
-    assert notas.count(" [navegador]\n") == 2
-    assert notas.endswith(" [navegador]\n- auth.log\n")
+    assert notas.count(" [claude-web]\n") == 2
+    assert notas.endswith(" [claude-web]\n- auth.log\n")
 
 
 @pytest.mark.parametrize("tema", ["../eu", "../padroes", "../projetos/palacio", "linux/logs", "Linux-Logs", ""])

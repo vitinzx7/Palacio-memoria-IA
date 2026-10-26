@@ -303,10 +303,16 @@ recebe 421.**
   `estudo/<tema>/notas.md` e cria a pasta se o tema for novo. Mesmas travas do
   diário; o limite de texto é maior (12000 caracteres).
 
-A origem das duas sai do redirect do cliente OAuth dono do token:
-`claude.ai` grava `[navegador]` e `chatgpt.com` grava `[gpt]`. Sem como dizer,
-fica `[navegador]`. É registro, não permissão. O log do serviço mostra cada
-gravação (`gravado estudo/<tema>/notas.md origem=gpt`), sem o texto.
+A origem das duas sai do cliente OAuth dono do token: `claude.ai` grava
+`[claude-web]` e `chatgpt.com` grava `[gpt]`. Os dois entram por CIMD (o
+`client_id` é a URL do documento do cliente, e os redirects ficam no
+documento, não no `redirect_uris` do cliente); um cliente por DCR é
+reconhecido pelos redirects que registrou. Sem como dizer quem é, nada é
+gravado. É registro, não permissão. O log do serviço mostra cada gravação
+(`gravado estudo/<tema>/notas.md origem=gpt`), sem o texto.
+
+As outras origens: `[terminal]` (Claude Code, pelo `/registrar`) e
+`[codex-web]` (nota do Codex importada com `palacio_mcp.importador`).
 
 As mensagens de erro não citam caminhos do sistema. Erros inesperados viram
 mensagem genérica (`mask_error_details`). O log do FastMCP e do SDK nunca
