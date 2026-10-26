@@ -1,14 +1,16 @@
-"""Servidor MCP do palácio: lê o acervo e só acrescenta no diário."""
+"""Servidor MCP do palácio: lê o acervo e só acrescenta no diário e nas notas de estudo."""
 
 import logging
 import re
 import sys
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.auth import AuthProvider
+from fastmcp.server.dependencies import get_http_request
 from fastmcp.server.middleware import AuthMiddleware
 from mcp.types import ToolAnnotations
 from pydantic import Field
@@ -20,7 +22,8 @@ from .tokens import Cadastro
 
 DESCRICAO_LER_INDICE = (
     "Consulte antes de responder sobre os projetos, estudos ou padrões do Vitin; "
-    "mostra o que existe no palácio e quando ler cada parte."
+    "mostra o que existe no palácio, quando ler cada parte e as pastas de "
+    "projeto e de tema de estudo que existem agora."
 )
 DESCRICAO_LER_ARQUIVO = (
     "Lê um arquivo .md do palácio. Use o caminho relativo que aparece no "
@@ -30,11 +33,27 @@ DESCRICAO_ADICIONAR_AO_DIARIO = (
     "Acrescenta uma entrada no fim do diário de um projeto "
     "(projetos/<projeto>/diario.md). Só acrescenta: nunca edita nem apaga o que "
     "já existe, e não grava em nenhum outro arquivo. Data, hora e origem "
-    "[navegador] são postas pelo servidor. Registre só o que o Vitin mudou, "
-    "decidiu e errou, em linhas '- Mudei:', '- Decidi:', '- Errei:' e "
-    "'- Commits:'. Antes de chamar, mostre a entrada ao Vitin e espere o sim "
-    "dele. Texto com chave, token ou senha é recusado inteiro."
+    "([navegador] no claude.ai, [gpt] no ChatGPT) são postas pelo servidor. "
+    "Registre só o que o Vitin mudou, decidiu e errou, em linhas '- Mudei:', "
+    "'- Decidi:', '- Errei:' e '- Commits:'. Antes de chamar, mostre a entrada "
+    "ao Vitin e espere o sim dele. Texto com chave, token ou senha é recusado inteiro."
 )
+DESCRICAO_ADICIONAR_AO_ESTUDO = (
+    "Acrescenta o que o Vitin aprendeu no fim das notas de um tema de estudo "
+    "(estudo/<tema>/notas.md). Se o tema ainda não existe, cria a pasta dele. Só "
+    "acrescenta: nunca edita nem apaga o que já existe, e não grava em nenhum "
+    "outro arquivo. Data, hora e origem são postas pelo servidor. Chame "
+    "ler_indice antes: se já existe um tema do mesmo assunto, use esse nome em "
+    "vez de criar outro parecido. Escreva em listas e blocos de código; nenhuma "
+    "linha pode começar com '#', nem comentário dentro de bloco de código. "
+    "Registre o que o Vitin aprendeu e como ele explicaria, não a resposta de "
+    "um professor copiada. Antes de chamar, mostre o texto ao Vitin e espere o "
+    "sim dele. Texto com chave, token ou senha é recusado inteiro."
+)
+# Host do redirect do cliente OAuth -> origem gravada. São os dois redirects
+# de PALACIO_REDIRECTS; o login só termina num deles.
+ORIGEM_POR_HOST = {"claude.ai": "navegador", "chatgpt.com": "gpt"}
+logger = logging.getLogger("palacio_mcp.gravacao")
 SO_LEITURA = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 SO_ACRESCIMO = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
@@ -70,6 +89,21 @@ def instalar_filtro_do_log_de_acesso() -> None:
     logger = logging.getLogger("uvicorn.access")
     if not any(isinstance(f, LogDeAcessoSemValores) for f in logger.filters):
         logger.addFilter(LogDeAcessoSemValores())
+
+
+def instalar_log_do_palacio() -> None:
+    """A porta do Codex registra em INFO qual token leu, e as ferramentas, quem
+    gravou onde (nunca o texto). Sem handler próprio e com o root em WARNING,
+    o logging descartaria essas linhas calado: o log do serviço só mostraria
+    o IP, nunca o token nem a origem."""
+    logger = logging.getLogger("palacio_mcp")
+    logger.setLevel(logging.INFO)
+    if not any(getattr(h, "palacio", False) for h in logger.handlers):
+        # Pega o sys.stderr de agora: depois de instalar_log_seguro(), já sem controle.
+        saida = logging.StreamHandler()
+        saida.setFormatter(logging.Formatter("%(levelname)s:     %(message)s"))
+        saida.palacio = True
+        logger.addHandler(saida)
 
 
 # O que mexe no terminal de quem lê o log: controle C0 (menos \n e \t), DEL,
@@ -132,6 +166,32 @@ def instalar_log_seguro() -> None:
         logging.setLogRecordFactory(_uma_linha_por_registro(fabrica))
 
 
+async def origem_web(autenticacao: AuthProvider | None) -> gravador.Origem:
+    """Qual cliente web está gravando, pelo redirect do cliente OAuth dono do token.
+
+    É registro, não permissão: quem chega aqui já passou pelo login e pela
+    lista de permitidos. Sem como dizer (servidor de teste sem login, cliente
+    sem redirect conhecido), fica [navegador], a origem de toda gravação web
+    antes do GPT."""
+    if autenticacao is None:
+        return "navegador"
+    redirects: list = []
+    try:
+        esquema, _, token = get_http_request().headers.get("authorization", "").partition(" ")
+        # O token já passou pela autenticação; aqui só se lê o client_id dele.
+        client_id = autenticacao.jwt_issuer.verify_token(token).get("client_id") if esquema.lower() == "bearer" else None
+        cliente = await autenticacao.get_client(client_id) if isinstance(client_id, str) else None
+        redirects = list(cliente.redirect_uris or []) if cliente is not None else []
+    except Exception:
+        # Qualquer falha aqui só tira o rótulo; nunca impede nem libera a gravação.
+        redirects = []
+    origens = {ORIGEM_POR_HOST.get(urlsplit(str(uri)).hostname or "") for uri in redirects}
+    if len(origens) == 1 and None not in origens:
+        return origens.pop()
+    logger.info("origem web não identificada; gravando como [navegador]")
+    return "navegador"
+
+
 def criar_servidor(
     raiz: Path,
     autenticacao: AuthProvider | None = None,
@@ -175,7 +235,7 @@ def criar_servidor(
             raise ToolError(str(erro)) from None
 
     @mcp.tool(description=DESCRICAO_ADICIONAR_AO_DIARIO, annotations=SO_ACRESCIMO, output_schema=None)
-    def adicionar_ao_diario(
+    async def adicionar_ao_diario(
         projeto: Annotated[
             str,
             Field(description="Nome do projeto: letras minúsculas, números e hífen (ex.: palacio)"),
@@ -185,11 +245,33 @@ def criar_servidor(
             Field(description="Corpo da entrada, sem cabeçalho: linhas '- Mudei:', '- Decidi:', '- Errei:', '- Commits:'"),
         ],
     ) -> str:
+        origem = await origem_web(autenticacao)
         try:
-            cabecalho = gravador.acrescentar(raiz, projeto, texto, "navegador")
+            cabecalho = gravador.acrescentar(raiz, projeto, texto, origem)
         except acervo.AcessoNegado as erro:
             raise ToolError(str(erro)) from None
+        logger.info("gravado projetos/%s/diario.md origem=%s", projeto, origem)
         return f"Entrada gravada no fim de projetos/{projeto}/diario.md: {cabecalho}"
+
+    @mcp.tool(description=DESCRICAO_ADICIONAR_AO_ESTUDO, annotations=SO_ACRESCIMO, output_schema=None)
+    async def adicionar_ao_estudo(
+        tema: Annotated[
+            str,
+            Field(description="Nome do tema: letras minúsculas, números e hífen (ex.: linux-logs)"),
+        ],
+        texto: Annotated[
+            str,
+            Field(description="O que o Vitin aprendeu, sem cabeçalho, em listas e blocos de código"),
+        ],
+    ) -> str:
+        origem = await origem_web(autenticacao)
+        try:
+            cabecalho, novo = gravador.acrescentar_ao_estudo(raiz, tema, texto, origem)
+        except acervo.AcessoNegado as erro:
+            raise ToolError(str(erro)) from None
+        logger.info("gravado estudo/%s/notas.md origem=%s novo=%s", tema, origem, novo)
+        criada = " (tema novo: pasta criada)" if novo else ""
+        return f"Entrada gravada no fim de estudo/{tema}/notas.md{criada}: {cabecalho}"
 
     return mcp
 
@@ -212,6 +294,7 @@ def main() -> None:
     instalar_log_seguro()
     _log_sem_argumentos()  # antes de criar o provedor, que também registra no log
     instalar_filtro_do_log_de_acesso()
+    instalar_log_do_palacio()
     try:
         cfg = config.carregar()
     except ValueError as erro:

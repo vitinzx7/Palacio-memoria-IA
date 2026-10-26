@@ -205,3 +205,83 @@ def test_linha_de_comando_recusa_token_sem_repetir(palacio, tmp_path):
     assert "recusado: texto recusado inteiro" in resultado.stderr
     assert TOKEN_FALSO not in resultado.stderr + resultado.stdout
     assert foto(tmp_path) == antes
+
+
+def estudar(palacio, tema, texto, origem="gpt"):
+    return gravador.acrescentar_ao_estudo(palacio, tema, texto, origem, agora=AGORA)
+
+
+def test_estudo_cria_tema_novo_e_depois_so_acrescenta(palacio):
+    assert estudar(palacio, "linux-logs", "- journalctl -u ssh") == ("## 2026-10-23 21:00 [gpt]", True)
+    assert estudar(palacio, "linux-logs", "- auth.log", "navegador") == ("## 2026-10-23 21:00 [navegador]", False)
+    assert (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8") == (
+        "# Estudo: linux-logs\n\n"
+        "## 2026-10-23 21:00 [gpt]\n- journalctl -u ssh\n\n"
+        "## 2026-10-23 21:00 [navegador]\n- auth.log\n"
+    )
+
+
+def test_estudo_aceita_texto_maior_que_o_do_diario(palacio):
+    longo = "- " + "x" * (gravador.LIMITE_TEXTO + 100)
+    estudar(palacio, "linux-logs", longo)
+    with pytest.raises(AcessoNegado, match="longo demais"):
+        acrescentar(palacio, "palacio", longo)
+    with pytest.raises(AcessoNegado, match="longo demais"):
+        estudar(palacio, "linux-logs", "- " + "x" * gravador.LIMITE_ESTUDO)
+
+
+@pytest.mark.parametrize(
+    ("tema", "motivo"),
+    [
+        ("link-eu", "eu/, padroes/ nem conversas/"),
+        ("link-padroes", "eu/, padroes/ nem conversas/"),
+        ("link-conversas", "eu/, padroes/ nem conversas/"),
+        ("disfarce", "eu/, padroes/ nem conversas/"),
+        ("link-fora", "fora do palácio"),
+        ("duro", "sem link"),
+    ],
+)
+def test_estudo_recusa_gravar_em_eu_padroes_conversas_ou_fora(palacio, tmp_path, tema, motivo):
+    estudo = palacio / "estudo"
+    (estudo / "link-eu").symlink_to(palacio / "eu", target_is_directory=True)
+    (estudo / "link-padroes").symlink_to(palacio / "padroes", target_is_directory=True)
+    (estudo / "link-conversas").symlink_to(palacio / "projetos/palacio/conversas", target_is_directory=True)
+    (estudo / "link-fora").symlink_to(tmp_path / "fora", target_is_directory=True)
+    (estudo / "disfarce").mkdir()
+    (estudo / "disfarce/notas.md").symlink_to(palacio / "eu/mestre.md")
+    (estudo / "duro").mkdir()
+    os.link(palacio / "padroes/regras.md", estudo / "duro/notas.md")
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match=motivo):
+        estudar(palacio, tema, "- tentei gravar onde não pode")
+    assert foto(tmp_path) == antes
+
+
+def test_estudo_recusa_pasta_estudo_que_e_link(palacio, tmp_path):
+    (palacio / "estudo").rename(tmp_path / "estudo-de-verdade")
+    (palacio / "estudo").symlink_to(palacio / "padroes", target_is_directory=True)
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado):
+        estudar(palacio, "x", "- x")
+    assert foto(tmp_path) == antes
+    assert not (palacio / "padroes/x").exists()
+
+
+def test_estudo_tem_as_mesmas_recusas_de_texto(palacio, tmp_path):
+    antes = foto(tmp_path)
+    for texto, motivo in [
+        (f"- token {TOKEN_FALSO}", "token do GitHub"),
+        ("- x\n## 2020-01-01 00:00 [terminal]\n- forjado", "linha começando com #"),
+        ("```bash\n# comentário\n```", "linha começando com #"),
+        ("- \x1b]52;c;eA==\x07", "caractere de controle"),
+    ]:
+        with pytest.raises(AcessoNegado, match=motivo):
+            estudar(palacio, "linux-logs", texto)
+    assert foto(tmp_path) == antes
+
+
+def test_origem_desconhecida_e_recusada(palacio, tmp_path):
+    antes = foto(tmp_path)
+    with pytest.raises(ValueError, match="origem"):
+        estudar(palacio, "linux-logs", "- x", origem="qualquer")
+    assert foto(tmp_path) == antes

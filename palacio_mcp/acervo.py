@@ -4,13 +4,18 @@ As mensagens de AcessoNegado vão para o cliente, então nunca citam caminhos
 do sistema.
 """
 
+import os
 import posixpath
+import re
 import unicodedata
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import arquivos
 
 LIMITE_LEITURA = 256 * 1024
+# Nome de pasta de projeto ou de tema de estudo.
+NOME_DE_PASTA = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+SALAS_COM_PASTAS = ("projetos", "estudo")
 
 
 class AcessoNegado(Exception):
@@ -59,8 +64,28 @@ def ler_arquivo(raiz: Path, caminho: str) -> str:
     return resolver(raiz, caminho).read_text(encoding="utf-8")
 
 
+def pastas(raiz: Path, sala: str) -> list[str]:
+    """Pastas de verdade em <sala>/, sem seguir link e só com nome válido."""
+    lugar = raiz / sala
+    if lugar.is_symlink() or not lugar.is_dir():
+        return []
+    try:
+        with os.scandir(lugar) as entradas:
+            return sorted(
+                e.name for e in entradas if e.is_dir(follow_symlinks=False) and NOME_DE_PASTA.fullmatch(e.name)
+            )
+    except OSError:
+        return []
+
+
 def ler_indice(raiz: Path) -> str:
-    return ler_arquivo(raiz, "INDEX.md")
+    """O INDEX.md e, no fim, as pastas que existem agora, para o cliente
+    usar o nome de um tema que já existe em vez de criar outro parecido."""
+    indice = ler_arquivo(raiz, "INDEX.md")
+    linhas = [
+        f"- {sala}/: {', '.join(pastas(raiz, sala)) or '(nenhuma)'}" for sala in SALAS_COM_PASTAS
+    ]
+    return indice.rstrip("\n") + "\n\n## Pastas que existem agora (lista do servidor)\n\n" + "\n".join(linhas) + "\n"
 
 
 def partes_codex(caminho: str) -> tuple[str, ...]:

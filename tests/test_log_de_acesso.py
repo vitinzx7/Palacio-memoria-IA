@@ -92,3 +92,24 @@ def test_texto_de_fora_nao_forja_linha_nem_mexe_no_terminal():
     assert b"\x1b" not in saida and b"\x07" not in saida
     assert b"x\\n" in saida  # a quebra de linha virou texto
     assert not any(linha.lstrip().startswith(b"INFO: 6.6.6.6") for linha in saida.splitlines())
+
+
+def test_main_liga_o_log_da_porta_codex():
+    # Processo à parte, sem o caplog do pytest, que forçaria o nível INFO e
+    # esconderia a falta de configuração. O main() para no config inválido.
+    codigo = (
+        "from palacio_mcp import config, server\n"
+        "from palacio_mcp.porta_codex import logger\n"
+        "def falha():\n"
+        "    raise ValueError('teste')\n"
+        "config.carregar = falha\n"
+        "try:\n"
+        "    server.main()\n"
+        "except SystemExit:\n"
+        "    pass\n"
+        "logger.info('codex token=%s rota=%s status=%s', 'tk\\x1b]52;c;eA==\\x07', '/codex/indice', 200)\n"
+    )
+    resultado = subprocess.run([sys.executable, "-c", codigo], capture_output=True, cwd=RAIZ_DO_PROJETO)
+    saida = resultado.stderr
+    assert b"codex token=tk" in saida and b"rota=/codex/indice status=200" in saida
+    assert b"\x1b" not in saida and b"\x07" not in saida
