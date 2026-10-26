@@ -6,6 +6,7 @@ chamada das ferramentas com esse token. Só a API do GitHub é falsa.
 """
 
 import base64
+import dataclasses
 import hashlib
 import re
 import secrets
@@ -25,6 +26,8 @@ from palacio_mcp.autenticacao import NAO_PERMITIDO, LimiteDeLogin, provedor_gith
 from palacio_mcp.config import CALLBACK_CLAUDE, Login
 from palacio_mcp.server import criar_servidor, opcoes_http
 
+CALLBACK_GPT = "https://chatgpt.com/connector_platform_oauth_redirect"
+
 # Gerado a cada execução: nenhum segredo, nem falso, fica escrito no código.
 SEGREDO = "segredo-" + secrets.token_urlsafe(24)
 LOGIN = Login(
@@ -40,7 +43,7 @@ USUARIOS = {
     "gho_impostor": {"id": 999, "login": "Dono-Teste"},
 }
 CODIGOS = {"codigo-dono": "gho_dono", "codigo-outro": "gho_outro", "codigo-impostor": "gho_impostor"}
-TRES_FERRAMENTAS = {"ler_indice", "ler_arquivo", "adicionar_ao_diario"}
+FERRAMENTAS = {"ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_ao_estudo"}
 
 
 class GitHubFalso:
@@ -106,13 +109,15 @@ def guardando_em(respostas: list[httpx2.Response]) -> dict:
     return {"response": [guardar]}
 
 
-async def entrar(rodando, codigo_github: str, respostas: list[httpx2.Response]) -> str:
+async def entrar(
+    rodando, codigo_github: str, respostas: list[httpx2.Response], redirect: str = CALLBACK_CLAUDE
+) -> str:
     """Faz o login como um cliente MCP faria e devolve o token emitido pelo servidor."""
     async with rodando.http_client(event_hooks=guardando_em(respostas)) as http:
         r = await http.post(
             "/register",
             json={
-                "redirect_uris": [CALLBACK_CLAUDE],
+                "redirect_uris": [redirect],
                 "client_name": "cliente de teste",
                 "token_endpoint_auth_method": "none",
                 "grant_types": ["authorization_code", "refresh_token"],
@@ -129,7 +134,7 @@ async def entrar(rodando, codigo_github: str, respostas: list[httpx2.Response]) 
             params={
                 "response_type": "code",
                 "client_id": client_id,
-                "redirect_uri": CALLBACK_CLAUDE,
+                "redirect_uri": redirect,
                 "code_challenge": desafio,
                 "code_challenge_method": "S256",
                 "state": "estado-do-cliente",
@@ -154,14 +159,14 @@ async def entrar(rodando, codigo_github: str, respostas: list[httpx2.Response]) 
         )
         assert r.status_code in (302, 303), r.text
         volta_ao_cliente = httpx2.URL(r.headers["location"])
-        assert str(volta_ao_cliente).startswith(CALLBACK_CLAUDE)
+        assert str(volta_ao_cliente).startswith(redirect)
 
         r = await http.post(
             "/token",
             data={
                 "grant_type": "authorization_code",
                 "code": volta_ao_cliente.params["code"],
-                "redirect_uri": CALLBACK_CLAUDE,
+                "redirect_uri": redirect,
                 "client_id": client_id,
                 "code_verifier": verificador,
                 "resource": rodando.url,
@@ -201,6 +206,7 @@ async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(pal
                 ("ler_indice", {}),
                 ("ler_arquivo", {"caminho": "projetos/palacio/diario.md"}),
                 ("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: invadi"}),
+                ("adicionar_ao_estudo", {"tema": "invasao", "texto": "- invadi"}),
             ]
             for nome, argumentos in chamadas:
                 with pytest.raises(ToolError) as erro:
@@ -213,18 +219,33 @@ async def test_meu_usuario_usa_as_tres_ferramentas(palacio, tmp_path, github):
     async with servidor(palacio, tmp_path / "dados", github) as rodando:
         token = await entrar(rodando, "codigo-dono", [])
         async with rodando.client(auth=token) as cliente:
-            assert {f.name for f in await cliente.list_tools()} == TRES_FERRAMENTAS
+            assert {f.name for f in await cliente.list_tools()} == FERRAMENTAS
             indice = await cliente.call_tool("ler_indice")
             arquivo = await cliente.call_tool("ler_arquivo", {"caminho": "projetos/palacio/diario.md"})
             gravado = await cliente.call_tool(
                 "adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: pelo navegador, logado"}
             )
-    assert indice.content[0].text == "# Índice de teste\n"
+    assert indice.content[0].text.startswith("# Índice de teste\n")
     assert arquivo.content[0].text == "# Diário: palacio\n"
     assert "[navegador]" in gravado.content[0].text
     assert (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8").endswith(
         " [navegador]\n- Mudei: pelo navegador, logado\n"
     )
+
+
+@pytest.mark.parametrize(("redirect", "origem"), [(CALLBACK_CLAUDE, "navegador"), (CALLBACK_GPT, "gpt")])
+async def test_origem_gravada_vem_do_redirect_do_cliente(palacio, tmp_path, github, redirect, origem):
+    login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, CALLBACK_GPT))
+    async with servidor(palacio, tmp_path / "dados", github, login=login) as rodando:
+        token = await entrar(rodando, "codigo-dono", [], redirect=redirect)
+        async with rodando.client(auth=token) as cliente:
+            estudo = await cliente.call_tool("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- journalctl -u"})
+            diario = await cliente.call_tool("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: x"})
+    assert "(tema novo: pasta criada)" in estudo.content[0].text
+    for resultado in (estudo, diario):
+        assert resultado.content[0].text.endswith(f" [{origem}]")
+    notas = (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8")
+    assert notas.startswith("# Estudo: linux-logs\n\n## ") and notas.endswith(f" [{origem}]\n- journalctl -u\n")
 
 
 async def test_validacao_a_recusa_do_outro_vem_da_lista_e_de_mais_nada(palacio, tmp_path, github):
@@ -245,8 +266,8 @@ async def test_validacao_a_recusa_do_outro_vem_da_lista_e_de_mais_nada(palacio, 
     async with servidor(palacio, tmp_path / "dados-2", github, usuario="outro-usuario") as rodando:
         token = await entrar(rodando, "codigo-outro", [])
         async with rodando.client(auth=token) as cliente:
-            assert {f.name for f in await cliente.list_tools()} == TRES_FERRAMENTAS
-            assert (await cliente.call_tool("ler_indice")).content[0].text == "# Índice de teste\n"
+            assert {f.name for f in await cliente.list_tools()} == FERRAMENTAS
+            assert (await cliente.call_tool("ler_indice")).content[0].text.startswith("# Índice de teste\n")
 
     # 3. A mensagem da recusa (teste acima) é a da lista, NAO_PERMITIDO, que
     #    só a checagem so_o_usuario produz.
@@ -401,7 +422,7 @@ async def test_com_o_id_configurado_o_mesmo_nome_de_outra_conta_nao_entra(palaci
             assert NAO_PERMITIDO in str(erro.value)
         dono = await entrar(rodando, "codigo-dono", [])
         async with rodando.client(auth=dono) as cliente:
-            assert {f.name for f in await cliente.list_tools()} == TRES_FERRAMENTAS
+            assert {f.name for f in await cliente.list_tools()} == FERRAMENTAS
 
 
 async def test_controle_sem_o_id_so_o_nome_e_conferido(palacio, tmp_path, github):
@@ -409,7 +430,7 @@ async def test_controle_sem_o_id_so_o_nome_e_conferido(palacio, tmp_path, github
     async with servidor(palacio, tmp_path / "dados", github) as rodando:
         impostor = await entrar(rodando, "codigo-impostor", [])
         async with rodando.client(auth=impostor) as cliente:
-            assert {f.name for f in await cliente.list_tools()} == TRES_FERRAMENTAS
+            assert {f.name for f in await cliente.list_tools()} == FERRAMENTAS
 
 
 def test_pastas_de_dados_so_do_dono(tmp_path, github):

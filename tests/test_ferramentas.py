@@ -14,16 +14,17 @@ async def recusa(cliente, tmp_path, caminho: str) -> str:
     return mensagem
 
 
-async def test_expoe_duas_ferramentas_de_leitura_e_uma_de_acrescimo(cliente):
+async def test_expoe_duas_ferramentas_de_leitura_e_duas_de_acrescimo(cliente):
     ferramentas = {f.name: f for f in await cliente.list_tools()}
-    assert set(ferramentas) == {"ler_indice", "ler_arquivo", "adicionar_ao_diario"}
+    assert set(ferramentas) == {"ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_ao_estudo"}
     assert ferramentas["ler_indice"].description == DESCRICAO_LER_INDICE
     assert ferramentas["ler_indice"].annotations.read_only_hint is True
     assert ferramentas["ler_arquivo"].annotations.read_only_hint is True
-    acrescimo = ferramentas["adicionar_ao_diario"]
-    assert acrescimo.annotations.read_only_hint is False
-    assert acrescimo.annotations.destructive_hint is False
-    assert "Só acrescenta" in acrescimo.description
+    for nome in ("adicionar_ao_diario", "adicionar_ao_estudo"):
+        acrescimo = ferramentas[nome]
+        assert acrescimo.annotations.read_only_hint is False
+        assert acrescimo.annotations.destructive_hint is False
+        assert "Só acrescenta" in acrescimo.description
 
 
 def texto(resultado) -> str:
@@ -33,9 +34,19 @@ def texto(resultado) -> str:
     return bloco.text
 
 
-async def test_ler_indice_devolve_o_index(cliente):
+async def test_ler_indice_devolve_o_index_e_as_pastas_que_existem(cliente, palacio):
+    (palacio / "estudo/linux-logs").mkdir()
+    (palacio / "estudo/Maiuscula").mkdir()  # nome que o gravador não aceitaria
+    (palacio / "estudo/link-eu").symlink_to(palacio / "eu", target_is_directory=True)
     resultado = await cliente.call_tool("ler_indice")
-    assert texto(resultado) == "# Índice de teste\n"
+    assert texto(resultado) == (
+        "# Índice de teste\n\n## Pastas que existem agora (lista do servidor)\n\n"
+        "- projetos/: palacio\n- estudo/: linux-logs\n"
+    )
+
+
+async def test_ler_indice_sem_pastas_de_estudo(cliente):
+    assert texto(await cliente.call_tool("ler_indice")).endswith("- estudo/: (nenhuma)\n")
 
 
 async def test_ler_arquivo_le_md_valido(cliente):
@@ -120,6 +131,27 @@ async def test_adicionar_ao_diario_grava_com_origem_navegador(cliente, palacio):
     diario = (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8")
     assert diario.startswith("# Diário: palacio\n\n## ")
     assert diario.endswith(" [navegador]\n- Mudei: pelo navegador\n")
+
+
+async def test_adicionar_ao_estudo_cria_o_tema_e_depois_so_acrescenta(cliente, palacio):
+    primeira = await cliente.call_tool("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- journalctl -p err"})
+    segunda = await cliente.call_tool("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- auth.log"})
+    assert texto(primeira).startswith("Entrada gravada no fim de estudo/linux-logs/notas.md (tema novo: pasta criada): ## ")
+    assert texto(segunda).startswith("Entrada gravada no fim de estudo/linux-logs/notas.md: ## ")
+    notas = (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8")
+    assert notas.startswith("# Estudo: linux-logs\n\n## ")
+    assert notas.count(" [navegador]\n") == 2
+    assert notas.endswith(" [navegador]\n- auth.log\n")
+
+
+@pytest.mark.parametrize("tema", ["../eu", "../padroes", "../projetos/palacio", "linux/logs", "Linux-Logs", ""])
+async def test_adicionar_ao_estudo_recusa_tema_invalido(cliente, palacio, tmp_path, tema):
+    antes = sorted(p.name for p in (palacio / "estudo").iterdir())
+    with pytest.raises(ToolError) as erro:
+        await cliente.call_tool("adicionar_ao_estudo", {"tema": tema, "texto": "- x"})
+    assert "nome de tema inválido" in str(erro.value)
+    assert str(tmp_path) not in str(erro.value)
+    assert sorted(p.name for p in (palacio / "estudo").iterdir()) == antes
 
 
 @pytest.mark.parametrize("projeto", ["../eu", "../padroes", "palacio/conversas", "Palacio"])

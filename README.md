@@ -171,13 +171,16 @@ de origem). Fica em `logs/`, fora do git. Os valores da query string viram `*`
 (`/auth/callback?code=*&state=*`), porque no login ela leva o código que o
 GitHub manda.
 
-## Subir no boot com systemd (proposta, não instalada)
+## Subir no boot com systemd
 
 `deploy/palacio-mcp.service` sobe o servidor no boot e o reinicia se cair
 (`Restart=on-failure`). O log vai para o journal. Além disso, ele deixa a home
-só leitura para o processo e libera escrita só em `~/palacio/projetos` e
-`.dados/`: `eu/` e `padroes/` ficam protegidos pelo sistema operacional, além
-do código. A sintaxe passa no `systemd-analyze verify`.
+só leitura para o processo e libera escrita só em `~/palacio/projetos`,
+`~/palacio/estudo` e `.dados/`: `eu/` e `padroes/` ficam protegidos pelo
+sistema operacional, além do código. A sintaxe passa no `systemd-analyze verify`.
+
+Mudou o arquivo no repo? Copie de novo, `sudo systemctl daemon-reload` e
+`sudo systemctl restart palacio-mcp`: o systemd usa a cópia de `/etc`.
 
 Para instalar:
 
@@ -209,8 +212,13 @@ não precisa de serviço: com `--bg`, o tailscaled já o recria no boot.
 
   > Antes de responder sobre meus projetos, estudos ou padrões, use o conector
   > do palácio: chame ler_indice e leia só o que o assunto pedir. No começo da
-  > conversa, leia eu/mestre.md. Só grave no diário com adicionar_ao_diario
-  > depois de me mostrar a entrada e eu responder sim.
+  > conversa, leia eu/mestre.md. Só grave no diário com adicionar_ao_diario,
+  > ou nas notas de estudo com adicionar_ao_estudo, depois de me mostrar o
+  > texto e eu responder sim.
+
+O conector do ChatGPT usa a mesma URL e o mesmo login; o redirect dele
+(`https://chatgpt.com/connector_platform_oauth_redirect`) precisa estar em
+`PALACIO_REDIRECTS`, junto do do claude.ai.
 
 ## Checklist dos testes de fora (pelo 4G)
 
@@ -281,15 +289,24 @@ recebe 421.**
 
 ## Ferramentas
 
-- `ler_indice()`: devolve o `INDEX.md`.
+- `ler_indice()`: devolve o `INDEX.md` e, no fim, as pastas que existem em
+  `projetos/` e `estudo/` (só pastas de verdade, sem link, com nome válido),
+  para o cliente reaproveitar um tema em vez de criar outro parecido.
 - `ler_arquivo(caminho)`: devolve um `.md` do acervo. Recusa:
   - caminho absoluto (`/…`, `~…`, `C:…`);
   - arquivo que não termina em `.md`, inclusive link `.md` que aponta para outro tipo;
   - qualquer caminho cujo destino real sai do acervo (`../`, link simbólico);
   - qualquer coisa em `projetos/<nome>/conversas/`, sempre, sem opção de liberar.
-- `adicionar_ao_diario(projeto, texto)`: acrescenta uma entrada com origem
-  `[navegador]` no fim de `projetos/<projeto>/diario.md`. Não é marcada como
-  só leitura.
+- `adicionar_ao_diario(projeto, texto)`: acrescenta uma entrada no fim de
+  `projetos/<projeto>/diario.md`. Não é marcada como só leitura.
+- `adicionar_ao_estudo(tema, texto)`: acrescenta no fim de
+  `estudo/<tema>/notas.md` e cria a pasta se o tema for novo. Mesmas travas do
+  diário; o limite de texto é maior (12000 caracteres).
+
+A origem das duas sai do redirect do cliente OAuth dono do token:
+`claude.ai` grava `[navegador]` e `chatgpt.com` grava `[gpt]`. Sem como dizer,
+fica `[navegador]`. É registro, não permissão. O log do serviço mostra cada
+gravação (`gravado estudo/<tema>/notas.md origem=gpt`), sem o texto.
 
 As mensagens de erro não citam caminhos do sistema. Erros inesperados viram
 mensagem genérica (`mask_error_details`). O log do FastMCP e do SDK nunca
@@ -304,14 +321,15 @@ quanto do terminal:
 - abre o diário com `O_APPEND` (o modo do `'a'` do Python) e `O_NOFOLLOW`,
   nunca com `'w'` nem leitura+escrita: o sistema operacional manda toda escrita
   para o fim, então entrada antiga não é sobrescrita;
-- grava só em `projetos/<nome>/diario.md`, com `<nome>` em
-  `[a-z0-9][a-z0-9-]*` (até 64 caracteres), e cria a pasta e o arquivo se
-  faltarem;
+- grava só em `projetos/<nome>/diario.md` e `estudo/<tema>/notas.md`, com o
+  nome em `[a-z0-9][a-z0-9-]*` (até 64 caracteres), e cria a pasta e o
+  arquivo se faltarem;
 - confere o caminho real antes e depois de criar a pasta: recusa link
   simbólico ou físico, `eu/`, `padroes/`, `conversas/` e fora do acervo;
 - recusa o texto inteiro se ele tiver segredo (`segredos.py`; o gitleaks não
   está instalado), caractere de controle ou invisível, linha começando com `#`
-  (o cabeçalho é do gravador) ou mais de 4000 caracteres;
+  (o cabeçalho é do gravador, então nem comentário de shell dentro de bloco
+  de código passa) ou mais de 4000 caracteres no diário e 12000 no estudo;
 - grava `## AAAA-MM-DD HH:MM [origem]` seguido do texto, o mesmo formato do
   `/registrar`.
 
