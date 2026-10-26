@@ -36,7 +36,7 @@ def test_importa_so_apos_confirmar_e_nao_modifica_nota(repo, palacio, interativo
     assert importador.importar(repo, palacio, "palacio")
     depois = diario.read_bytes()
     assert depois.startswith(antes)
-    assert b"[codex]" in depois
+    assert b"[codex-web]" in depois
     assert "- Mudei: implementação testada" in depois.decode()
     assert "outro texto" not in depois.decode()
     # A alteração da nota neste teste veio apenas do callback, não do importador.

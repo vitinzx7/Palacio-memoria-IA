@@ -17,6 +17,7 @@ import fastmcp
 import httpx2
 import pytest
 from fastmcp.exceptions import ToolError
+from fastmcp.server.auth import cimd
 from fastmcp.server.auth.oauth_proxy import upstream
 from fastmcp.utilities.tests import asgi_server
 from starlette.responses import PlainTextResponse
@@ -110,22 +111,30 @@ def guardando_em(respostas: list[httpx2.Response]) -> dict:
 
 
 async def entrar(
-    rodando, codigo_github: str, respostas: list[httpx2.Response], redirect: str = CALLBACK_CLAUDE
+    rodando,
+    codigo_github: str,
+    respostas: list[httpx2.Response],
+    redirect: str = CALLBACK_CLAUDE,
+    client_id: str | None = None,
 ) -> str:
-    """Faz o login como um cliente MCP faria e devolve o token emitido pelo servidor."""
+    """Faz o login como um cliente MCP faria e devolve o token emitido pelo servidor.
+
+    Com client_id (URL de um documento CIMD), pula o registro, como o claude.ai
+    e o ChatGPT fazem."""
     async with rodando.http_client(event_hooks=guardando_em(respostas)) as http:
-        r = await http.post(
-            "/register",
-            json={
-                "redirect_uris": [redirect],
-                "client_name": "cliente de teste",
-                "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"],
-            },
-        )
-        assert r.status_code == 201, r.text
-        client_id = r.json()["client_id"]
+        if client_id is None:
+            r = await http.post(
+                "/register",
+                json={
+                    "redirect_uris": [redirect],
+                    "client_name": "cliente de teste",
+                    "token_endpoint_auth_method": "none",
+                    "grant_types": ["authorization_code", "refresh_token"],
+                    "response_types": ["code"],
+                },
+            )
+            assert r.status_code == 201, r.text
+            client_id = r.json()["client_id"]
 
         verificador = secrets.token_urlsafe(48)
         desafio = base64.urlsafe_b64encode(hashlib.sha256(verificador.encode()).digest()).rstrip(b"=").decode()
@@ -223,21 +232,62 @@ async def test_meu_usuario_usa_as_tres_ferramentas(palacio, tmp_path, github):
             indice = await cliente.call_tool("ler_indice")
             arquivo = await cliente.call_tool("ler_arquivo", {"caminho": "projetos/palacio/diario.md"})
             gravado = await cliente.call_tool(
-                "adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: pelo navegador, logado"}
+                "adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: pelo claude.ai, logado"}
             )
     assert indice.content[0].text.startswith("# Índice de teste\n")
     assert arquivo.content[0].text == "# Diário: palacio\n"
-    assert "[navegador]" in gravado.content[0].text
+    assert "[claude-web]" in gravado.content[0].text
     assert (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8").endswith(
-        " [navegador]\n- Mudei: pelo navegador, logado\n"
+        " [claude-web]\n- Mudei: pelo claude.ai, logado\n"
     )
 
 
-@pytest.mark.parametrize(("redirect", "origem"), [(CALLBACK_CLAUDE, "navegador"), (CALLBACK_GPT, "gpt")])
-async def test_origem_gravada_vem_do_redirect_do_cliente(palacio, tmp_path, github, redirect, origem):
+# Cópias dos documentos públicos dos dois clientes (baixados em 2026-10-26).
+# O do ChatGPT usa private_key_jwt no /token; aqui vai "none", porque o teste é
+# de quem é o cliente, não de como ele assina a troca do código.
+DOCUMENTOS_CIMD = {
+    "https://claude.ai/oauth/mcp-oauth-client-metadata": {
+        "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata",
+        "client_name": "Claude",
+        "redirect_uris": [CALLBACK_CLAUDE],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    },
+    "https://chatgpt.com/oauth/client.json": {
+        "client_id": "https://chatgpt.com/oauth/client.json",
+        "client_name": "ChatGPT",
+        "redirect_uris": [CALLBACK_GPT],
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    },
+}
+
+
+@pytest.fixture
+def cimd_falso(monkeypatch):
+    """Serve os documentos CIMD acima no lugar da rede."""
+
+    async def buscar(self, url):
+        return cimd.CIMDDocument(**DOCUMENTOS_CIMD[url])
+
+    monkeypatch.setattr(cimd.CIMDFetcher, "fetch", buscar)
+
+
+@pytest.mark.parametrize(
+    ("client_id", "redirect", "origem"),
+    [
+        ("https://claude.ai/oauth/mcp-oauth-client-metadata", CALLBACK_CLAUDE, "claude-web"),
+        ("https://chatgpt.com/oauth/client.json", CALLBACK_GPT, "gpt"),
+        (None, CALLBACK_CLAUDE, "claude-web"),  # registro dinâmico (DCR)
+        (None, CALLBACK_GPT, "gpt"),
+    ],
+)
+async def test_origem_gravada_vem_do_cliente_oauth(palacio, tmp_path, github, cimd_falso, client_id, redirect, origem):
     login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, CALLBACK_GPT))
     async with servidor(palacio, tmp_path / "dados", github, login=login) as rodando:
-        token = await entrar(rodando, "codigo-vitin", [], redirect=redirect)
+        token = await entrar(rodando, "codigo-vitin", [], redirect=redirect, client_id=client_id)
         async with rodando.client(auth=token) as cliente:
             estudo = await cliente.call_tool("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- journalctl -u"})
             diario = await cliente.call_tool("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: x"})
@@ -246,6 +296,24 @@ async def test_origem_gravada_vem_do_redirect_do_cliente(palacio, tmp_path, gith
         assert resultado.content[0].text.endswith(f" [{origem}]")
     notas = (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8")
     assert notas.startswith("# Estudo: linux-logs\n\n## ") and notas.endswith(f" [{origem}]\n- journalctl -u\n")
+
+
+async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github, logs):
+    outro = "https://outro-cliente.example/callback"
+    login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, outro))
+    antes = (palacio / "projetos/palacio/diario.md").read_bytes()
+    async with servidor(palacio, tmp_path / "dados", github, login=login) as rodando:
+        token = await entrar(rodando, "codigo-vitin", [], redirect=outro)
+        async with rodando.client(auth=token) as cliente:
+            for nome, argumentos in [
+                ("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- x"}),
+                ("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: x"}),
+            ]:
+                with pytest.raises(ToolError, match="nada foi gravado"):
+                    await cliente.call_tool(nome, argumentos)
+    assert not (palacio / "estudo/linux-logs").exists()
+    assert (palacio / "projetos/palacio/diario.md").read_bytes() == antes
+    assert any("origem web não identificada: cliente=registrado hosts=outro-cliente.example" in r for r in logs)
 
 
 async def test_validacao_a_recusa_do_outro_vem_da_lista_e_de_mais_nada(palacio, tmp_path, github):

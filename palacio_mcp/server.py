@@ -33,7 +33,7 @@ DESCRICAO_ADICIONAR_AO_DIARIO = (
     "Acrescenta uma entrada no fim do diário de um projeto "
     "(projetos/<projeto>/diario.md). Só acrescenta: nunca edita nem apaga o que "
     "já existe, e não grava em nenhum outro arquivo. Data, hora e origem "
-    "([navegador] no claude.ai, [gpt] no ChatGPT) são postas pelo servidor. "
+    "([claude-web] no claude.ai, [gpt] no ChatGPT) são postas pelo servidor. "
     "Registre só o que o Vitin mudou, decidiu e errou, em linhas '- Mudei:', "
     "'- Decidi:', '- Errei:' e '- Commits:'. Antes de chamar, mostre a entrada "
     "ao Vitin e espere o sim dele. Texto com chave, token ou senha é recusado inteiro."
@@ -50,9 +50,9 @@ DESCRICAO_ADICIONAR_AO_ESTUDO = (
     "um professor copiada. Antes de chamar, mostre o texto ao Vitin e espere o "
     "sim dele. Texto com chave, token ou senha é recusado inteiro."
 )
-# Host do redirect do cliente OAuth -> origem gravada. São os dois redirects
-# de PALACIO_REDIRECTS; o login só termina num deles.
-ORIGEM_POR_HOST = {"claude.ai": "navegador", "chatgpt.com": "gpt"}
+# Host do cliente OAuth -> origem gravada. São os hosts dos dois redirects de
+# PALACIO_REDIRECTS; o login só termina num deles.
+ORIGEM_POR_HOST = {"claude.ai": "claude-web", "chatgpt.com": "gpt"}
 logger = logging.getLogger("palacio_mcp.gravacao")
 SO_LEITURA = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 SO_ACRESCIMO = ToolAnnotations(
@@ -167,29 +167,41 @@ def instalar_log_seguro() -> None:
 
 
 async def origem_web(autenticacao: AuthProvider | None) -> gravador.Origem:
-    """Qual cliente web está gravando, pelo redirect do cliente OAuth dono do token.
+    """Qual cliente web está gravando, pelo cliente OAuth dono do token.
+
+    Os hosts vêm de três lugares, conforme o tipo de cliente:
+    - CIMD (claude.ai e ChatGPT): o client_id é a URL do documento do cliente,
+      que o servidor baixou de lá no login, e os redirects ficam em
+      cimd_document; o redirect_uris do cliente fica vazio;
+    - registro dinâmico (DCR): os redirects ficam em redirect_uris.
 
     É registro, não permissão: quem chega aqui já passou pelo login e pela
-    lista de permitidos. Sem como dizer (servidor de teste sem login, cliente
-    sem redirect conhecido), fica [navegador], a origem de toda gravação web
-    antes do GPT."""
+    lista de permitidos. Sem como dizer quem é, nada é gravado: entrada sem
+    dono certo estragaria o registro de quem escreveu o quê."""
     if autenticacao is None:
-        return "navegador"
-    redirects: list = []
+        return "claude-web"  # só o servidor em memória dos testes, sem login
+    tipo, hosts = "sem-token", set()
     try:
         esquema, _, token = get_http_request().headers.get("authorization", "").partition(" ")
         # O token já passou pela autenticação; aqui só se lê o client_id dele.
         client_id = autenticacao.jwt_issuer.verify_token(token).get("client_id") if esquema.lower() == "bearer" else None
-        cliente = await autenticacao.get_client(client_id) if isinstance(client_id, str) else None
-        redirects = list(cliente.redirect_uris or []) if cliente is not None else []
+        if isinstance(client_id, str):
+            url = urlsplit(client_id)
+            tipo = "cimd" if url.scheme == "https" and url.hostname else "registrado"
+            if tipo == "cimd":
+                hosts.add(url.hostname)
+            cliente = await autenticacao.get_client(client_id)
+            documento = getattr(cliente, "cimd_document", None)
+            for uri in [*(getattr(cliente, "redirect_uris", None) or []), *(getattr(documento, "redirect_uris", None) or [])]:
+                hosts.add(urlsplit(str(uri)).hostname)
     except Exception:
-        # Qualquer falha aqui só tira o rótulo; nunca impede nem libera a gravação.
-        redirects = []
-    origens = {ORIGEM_POR_HOST.get(urlsplit(str(uri)).hostname or "") for uri in redirects}
+        tipo = f"{tipo}-erro"
+    origens = {ORIGEM_POR_HOST.get(h or "") for h in hosts}
     if len(origens) == 1 and None not in origens:
         return origens.pop()
-    logger.info("origem web não identificada; gravando como [navegador]")
-    return "navegador"
+    # Hosts e tipo de cliente não são segredo; o token e o client_id ficam fora.
+    logger.info("origem web não identificada: cliente=%s hosts=%s", tipo, ",".join(sorted(h or "?" for h in hosts)) or "-")
+    raise acervo.AcessoNegado("não deu para saber se quem grava é o claude.ai ou o ChatGPT; nada foi gravado")
 
 
 def criar_servidor(
@@ -245,8 +257,8 @@ def criar_servidor(
             Field(description="Corpo da entrada, sem cabeçalho: linhas '- Mudei:', '- Decidi:', '- Errei:', '- Commits:'"),
         ],
     ) -> str:
-        origem = await origem_web(autenticacao)
         try:
+            origem = await origem_web(autenticacao)
             cabecalho = gravador.acrescentar(raiz, projeto, texto, origem)
         except acervo.AcessoNegado as erro:
             raise ToolError(str(erro)) from None
@@ -264,8 +276,8 @@ def criar_servidor(
             Field(description="O que o Vitin aprendeu, sem cabeçalho, em listas e blocos de código"),
         ],
     ) -> str:
-        origem = await origem_web(autenticacao)
         try:
+            origem = await origem_web(autenticacao)
             cabecalho, novo = gravador.acrescentar_ao_estudo(raiz, tema, texto, origem)
         except acervo.AcessoNegado as erro:
             raise ToolError(str(erro)) from None

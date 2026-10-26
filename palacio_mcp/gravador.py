@@ -25,7 +25,7 @@ NOME_PROJETO = NOME_DE_PASTA
 LIMITE_TEXTO = 4000
 # Nota de estudo junta a explicação inteira de uma sessão; entrada de diário é curta.
 LIMITE_ESTUDO = 12000
-Origem = Literal["navegador", "terminal", "codex", "gpt"]
+Origem = Literal["terminal", "claude-web", "gpt", "codex-web"]
 ORIGENS: tuple[str, ...] = get_args(Origem)
 
 
