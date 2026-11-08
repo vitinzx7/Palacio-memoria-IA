@@ -21,13 +21,15 @@ from .autenticacao import LimiteDeLogin, provedor_github, so_o_usuario
 from .tokens import Cadastro
 
 DESCRICAO_LER_INDICE = (
-    "Consulte antes de responder sobre os projetos, estudos ou padrões do usuário; "
-    "mostra o que existe no palácio, quando ler cada parte e as pastas de "
-    "projeto e de tema de estudo que existem agora."
+    "Use só quando o usuário pedir pra consultar o palácio. Não consulte por conta "
+    "própria, nem só porque um projeto foi citado. Mostra o que existe no palácio, "
+    "quando ler cada parte e as pastas de projeto e de tema de estudo que existem agora."
 )
 DESCRICAO_LER_ARQUIVO = (
     "Lê um arquivo .md do palácio. Use o caminho relativo que aparece no "
-    "INDEX.md (ex.: projetos/palacio/diario.md). Chame ler_indice antes."
+    "INDEX.md (ex.: projetos/palacio/contexto.md). Se o usuário disse o arquivo "
+    "exato, leia direto. Se o pedido for vago ou você não souber o caminho, "
+    "chame ler_indice antes pra achar a sala certa."
 )
 DESCRICAO_ADICIONAR_AO_DIARIO = (
     "Acrescenta uma entrada no fim do diário de um projeto "
