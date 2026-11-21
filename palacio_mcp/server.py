@@ -1,4 +1,4 @@
-"""Servidor MCP do palácio: lê o acervo e só acrescenta no diário e nas notas de estudo."""
+"""Servidor MCP do palácio: lê o acervo e só acrescenta no diário, nos relatos de conversa e nas notas de estudo."""
 
 import logging
 import re
@@ -37,8 +37,20 @@ DESCRICAO_ADICIONAR_AO_DIARIO = (
     "já existe, e não grava em nenhum outro arquivo. Data, hora e origem "
     "([claude-web] no claude.ai, [gpt] no ChatGPT) são postas pelo servidor. "
     "Registre só o que o Vitin mudou, decidiu e errou, em linhas '- Mudei:', "
-    "'- Decidi:', '- Errei:' e '- Commits:'. Antes de chamar, mostre a entrada "
+    "'- Decidi:', '- Errei:' e '- Commits:'. Relato de conversa não vai no "
+    "diário: use adicionar_relato. Antes de chamar, mostre a entrada "
     "ao Vitin e espere o sim dele. Texto com chave, token ou senha é recusado inteiro."
+)
+DESCRICAO_ADICIONAR_RELATO = (
+    "Acrescenta o relato de uma conversa no fim de projetos/<projeto>/relatos.md. "
+    "Use só quando o Vitin pedir pra gravar a conversa. É relato com as suas "
+    "palavras, não cópia exata: a transcrição exata não é gravada por aqui. "
+    "Decisões, mudanças e erros da sessão vão no diário (adicionar_ao_diario), "
+    "não aqui. Só acrescenta: nunca edita nem apaga o que já existe, e não grava "
+    "em nenhum outro arquivo. Data, hora, origem e o aviso de que é relato do "
+    "agente, não transcrição, são postos pelo servidor. Nenhuma linha pode "
+    "começar com '#'. Antes de chamar, mostre o texto ao Vitin e espere o sim "
+    "dele. Texto com chave, token ou senha é recusado inteiro."
 )
 DESCRICAO_ADICIONAR_AO_ESTUDO = (
     "Acrescenta o que o Vitin aprendeu no fim das notas de um tema de estudo "
@@ -266,6 +278,26 @@ def criar_servidor(
             raise ToolError(str(erro)) from None
         logger.info("gravado projetos/%s/diario.md origem=%s", projeto, origem)
         return f"Entrada gravada no fim de projetos/{projeto}/diario.md: {cabecalho}"
+
+    @mcp.tool(description=DESCRICAO_ADICIONAR_RELATO, annotations=SO_ACRESCIMO, output_schema=None)
+    async def adicionar_relato(
+        projeto: Annotated[
+            str,
+            Field(description="Nome do projeto: letras minúsculas, números e hífen (ex.: palacio)"),
+        ],
+        texto: Annotated[
+            str,
+            Field(description="Relato da conversa com as suas palavras, sem cabeçalho; nenhuma linha começando com '#'"),
+        ],
+    ) -> str:
+        try:
+            origem = await origem_web(autenticacao)
+            cabecalho, novo = gravador.acrescentar_relato(raiz, projeto, texto, origem)
+        except acervo.AcessoNegado as erro:
+            raise ToolError(str(erro)) from None
+        logger.info("gravado projetos/%s/relatos.md origem=%s novo=%s", projeto, origem, novo)
+        criado = " (arquivo novo)" if novo else ""
+        return f"Relato gravado no fim de projetos/{projeto}/relatos.md{criado}: {cabecalho}"
 
     @mcp.tool(description=DESCRICAO_ADICIONAR_AO_ESTUDO, annotations=SO_ACRESCIMO, output_schema=None)
     async def adicionar_ao_estudo(

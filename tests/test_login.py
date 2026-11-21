@@ -44,7 +44,7 @@ USUARIOS = {
     "gho_impostor": {"id": 999, "login": "VitinZX7"},
 }
 CODIGOS = {"codigo-vitin": "gho_vitin", "codigo-outro": "gho_outro", "codigo-impostor": "gho_impostor"}
-FERRAMENTAS = {"ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_ao_estudo"}
+FERRAMENTAS = {"ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo"}
 
 
 class GitHubFalso:
@@ -215,6 +215,7 @@ async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(pal
                 ("ler_indice", {}),
                 ("ler_arquivo", {"caminho": "projetos/palacio/diario.md"}),
                 ("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: invadi"}),
+                ("adicionar_relato", {"projeto": "palacio", "texto": "- invadi"}),
                 ("adicionar_ao_estudo", {"tema": "invasao", "texto": "- invadi"}),
             ]
             for nome, argumentos in chamadas:
@@ -222,6 +223,7 @@ async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(pal
                     await cliente.call_tool(nome, argumentos)
                 assert NAO_PERMITIDO in str(erro.value)
     assert diario.read_bytes() == antes
+    assert not (palacio / "projetos/palacio/relatos.md").exists()
 
 
 async def test_meu_usuario_usa_as_tres_ferramentas(palacio, tmp_path, github):
@@ -291,11 +293,15 @@ async def test_origem_gravada_vem_do_cliente_oauth(palacio, tmp_path, github, ci
         async with rodando.client(auth=token) as cliente:
             estudo = await cliente.call_tool("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- journalctl -u"})
             diario = await cliente.call_tool("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: x"})
+            relato = await cliente.call_tool("adicionar_relato", {"projeto": "palacio", "texto": "- Conversamos"})
     assert "(tema novo: pasta criada)" in estudo.content[0].text
     for resultado in (estudo, diario):
         assert resultado.content[0].text.endswith(f" [{origem}]")
+    assert relato.content[0].text.endswith(f" [{origem}] relato do agente, não é transcrição")
     notas = (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8")
     assert notas.startswith("# Estudo: linux-logs\n\n## ") and notas.endswith(f" [{origem}]\n- journalctl -u\n")
+    relatos = (palacio / "projetos/palacio/relatos.md").read_text(encoding="utf-8")
+    assert relatos.endswith(f" [{origem}] relato do agente, não é transcrição\n- Conversamos\n")
 
 
 async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github, logs):
@@ -308,10 +314,12 @@ async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github,
             for nome, argumentos in [
                 ("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- x"}),
                 ("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: x"}),
+                ("adicionar_relato", {"projeto": "palacio", "texto": "- x"}),
             ]:
                 with pytest.raises(ToolError, match="nada foi gravado"):
                     await cliente.call_tool(nome, argumentos)
     assert not (palacio / "estudo/linux-logs").exists()
+    assert not (palacio / "projetos/palacio/relatos.md").exists()
     assert (palacio / "projetos/palacio/diario.md").read_bytes() == antes
     assert any("origem web não identificada: cliente=registrado hosts=outro-cliente.example" in r for r in logs)
 
