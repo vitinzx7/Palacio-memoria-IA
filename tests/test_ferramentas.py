@@ -1,7 +1,11 @@
 import pytest
 from fastmcp.exceptions import ToolError
 
-from palacio_mcp.server import DESCRICAO_LER_INDICE
+from palacio_mcp.server import (
+    DESCRICAO_ADICIONAR_AO_DIARIO,
+    DESCRICAO_ADICIONAR_RELATO,
+    DESCRICAO_LER_INDICE,
+)
 
 
 async def recusa(cliente, tmp_path, caminho: str) -> str:
@@ -14,13 +18,15 @@ async def recusa(cliente, tmp_path, caminho: str) -> str:
     return mensagem
 
 
-async def test_expoe_duas_ferramentas_de_leitura_e_duas_de_acrescimo(cliente):
+async def test_expoe_duas_ferramentas_de_leitura_e_tres_de_acrescimo(cliente):
     ferramentas = {f.name: f for f in await cliente.list_tools()}
-    assert set(ferramentas) == {"ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_ao_estudo"}
+    assert set(ferramentas) == {
+        "ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo"
+    }
     assert ferramentas["ler_indice"].description == DESCRICAO_LER_INDICE
     assert ferramentas["ler_indice"].annotations.read_only_hint is True
     assert ferramentas["ler_arquivo"].annotations.read_only_hint is True
-    for nome in ("adicionar_ao_diario", "adicionar_ao_estudo"):
+    for nome in ("adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo"):
         acrescimo = ferramentas[nome]
         assert acrescimo.annotations.read_only_hint is False
         assert acrescimo.annotations.destructive_hint is False
@@ -176,3 +182,56 @@ async def test_token_falso_recusado_sem_aparecer_no_erro_nem_no_log(logs, palaci
     assert logs, "o coletor não recebeu nenhum registro; o teste de log não estaria testando nada"
     assert not [registro for registro in logs if token in registro]
     assert diario.read_bytes() == antes
+
+
+def test_descricoes_separam_relato_de_diario():
+    # O diário manda o relato para a ferramenta nova, e o relato manda decisão,
+    # mudança e erro para o diário: é aqui que a mistura acaba.
+    assert "Relato de conversa não vai no diário: use adicionar_relato" in DESCRICAO_ADICIONAR_AO_DIARIO
+    assert "Use só quando o usuário pedir pra gravar a conversa" in DESCRICAO_ADICIONAR_RELATO
+    assert "não cópia exata" in DESCRICAO_ADICIONAR_RELATO
+    assert "vão no diário (adicionar_ao_diario), não aqui" in DESCRICAO_ADICIONAR_RELATO
+    assert "espere o sim dele" in DESCRICAO_ADICIONAR_RELATO
+
+
+async def test_adicionar_relato_grava_com_aviso_e_nao_toca_no_diario(cliente, palacio):
+    diario = palacio / "projetos/palacio/diario.md"
+    antes = diario.read_bytes()
+    primeira = await cliente.call_tool("adicionar_relato", {"projeto": "palacio", "texto": "- Falamos do bloco 3"})
+    segunda = await cliente.call_tool("adicionar_relato", {"projeto": "palacio", "texto": "- E dos nomes"})
+    aviso = " [claude-web] relato do agente, não é transcrição"
+    assert texto(primeira).startswith("Relato gravado no fim de projetos/palacio/relatos.md (arquivo novo): ## ")
+    assert texto(primeira).endswith(aviso)
+    assert texto(segunda).startswith("Relato gravado no fim de projetos/palacio/relatos.md: ## ")
+    relatos = (palacio / "projetos/palacio/relatos.md").read_text(encoding="utf-8")
+    assert relatos.startswith("# Relatos: palacio\n\n## ")
+    assert relatos.count(aviso + "\n") == 2
+    assert relatos.endswith(aviso + "\n- E dos nomes\n")
+    assert diario.read_bytes() == antes
+    assert sorted(p.name for p in (palacio / "projetos/palacio/conversas").iterdir()) == ["sessao.md"]
+
+
+async def test_ler_arquivo_le_os_relatos(cliente, palacio):
+    await cliente.call_tool("adicionar_relato", {"projeto": "palacio", "texto": "- x"})
+    lido = texto(await cliente.call_tool("ler_arquivo", {"caminho": "projetos/palacio/relatos.md"}))
+    assert lido == (palacio / "projetos/palacio/relatos.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("projeto", "texto_relato", "motivo"),
+    [
+        ("palacio", "- O usuário colou ghp_" + "A1b2C3d4" * 4 + "E5f6", "token do GitHub"),
+        ("palacio", "- x\n## 2020-01-01 00:00 [terminal]", "linha começando com #"),
+        ("../eu", "- x", "nome de projeto inválido"),
+        ("palacio/conversas", "- x", "nome de projeto inválido"),
+        ("Palacio", "- x", "nome de projeto inválido"),
+    ],
+)
+async def test_adicionar_relato_recusa_sem_gravar_nada(cliente, palacio, tmp_path, projeto, texto_relato, motivo):
+    with pytest.raises(ToolError) as erro:
+        await cliente.call_tool("adicionar_relato", {"projeto": projeto, "texto": texto_relato})
+    assert motivo in str(erro.value)
+    assert str(tmp_path) not in str(erro.value) and "A1b2C3d4" not in str(erro.value)
+    assert not list(palacio.rglob("relatos.md"))
+
+
