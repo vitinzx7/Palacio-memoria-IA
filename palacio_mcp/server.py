@@ -1,4 +1,4 @@
-"""Servidor MCP do palácio: lê o acervo e só acrescenta no diário e nas notas de estudo."""
+"""Servidor MCP do palácio: lê o acervo e só acrescenta no diário, nos relatos de conversa, nas notas de estudo e nas ideias."""
 
 import logging
 import re
@@ -21,13 +21,15 @@ from .autenticacao import LimiteDeLogin, provedor_github, so_o_usuario
 from .tokens import Cadastro
 
 DESCRICAO_LER_INDICE = (
-    "Consulte antes de responder sobre os projetos, estudos ou padrões do usuário; "
-    "mostra o que existe no palácio, quando ler cada parte e as pastas de "
-    "projeto e de tema de estudo que existem agora."
+    "Use só quando o usuário pedir pra consultar o palácio. Não consulte por conta "
+    "própria, nem só porque um projeto foi citado. Mostra o que existe no palácio, "
+    "quando ler cada parte e as pastas de projeto e de tema de estudo que existem agora."
 )
 DESCRICAO_LER_ARQUIVO = (
     "Lê um arquivo .md do palácio. Use o caminho relativo que aparece no "
-    "INDEX.md (ex.: projetos/palacio/diario.md). Chame ler_indice antes."
+    "INDEX.md (ex.: projetos/palacio/contexto.md). Se o usuário disse o arquivo "
+    "exato, leia direto. Se o pedido for vago ou você não souber o caminho, "
+    "chame ler_indice antes pra achar a sala certa."
 )
 DESCRICAO_ADICIONAR_AO_DIARIO = (
     "Acrescenta uma entrada no fim do diário de um projeto "
@@ -35,8 +37,20 @@ DESCRICAO_ADICIONAR_AO_DIARIO = (
     "já existe, e não grava em nenhum outro arquivo. Data, hora e origem "
     "([claude-web] no claude.ai, [gpt] no ChatGPT) são postas pelo servidor. "
     "Registre só o que o usuário mudou, decidiu e errou, em linhas '- Mudei:', "
-    "'- Decidi:', '- Errei:' e '- Commits:'. Antes de chamar, mostre a entrada "
+    "'- Decidi:', '- Errei:' e '- Commits:'. Relato de conversa não vai no "
+    "diário: use adicionar_relato. Antes de chamar, mostre a entrada "
     "ao usuário e espere o sim dele. Texto com chave, token ou senha é recusado inteiro."
+)
+DESCRICAO_ADICIONAR_RELATO = (
+    "Acrescenta o relato de uma conversa no fim de projetos/<projeto>/relatos.md. "
+    "Use só quando o usuário pedir pra gravar a conversa. É relato com as suas "
+    "palavras, não cópia exata: a transcrição exata não é gravada por aqui. "
+    "Decisões, mudanças e erros da sessão vão no diário (adicionar_ao_diario), "
+    "não aqui. Só acrescenta: nunca edita nem apaga o que já existe, e não grava "
+    "em nenhum outro arquivo. Data, hora, origem e o aviso de que é relato do "
+    "agente, não transcrição, são postos pelo servidor. Nenhuma linha pode "
+    "começar com '#'. Antes de chamar, mostre o texto ao usuário e espere o sim "
+    "dele. Texto com chave, token ou senha é recusado inteiro."
 )
 DESCRICAO_ADICIONAR_AO_ESTUDO = (
     "Acrescenta o que o usuário aprendeu no fim das notas de um tema de estudo "
@@ -49,6 +63,14 @@ DESCRICAO_ADICIONAR_AO_ESTUDO = (
     "Registre o que o usuário aprendeu e como ele explicaria, não a resposta de "
     "um professor copiada. Antes de chamar, mostre o texto ao usuário e espere o "
     "sim dele. Texto com chave, token ou senha é recusado inteiro."
+)
+DESCRICAO_ADICIONAR_IDEIA = (
+    "Acrescenta uma ideia no fim de ideias/ideias.md. Use só quando o usuário "
+    "mandar explicitamente gravar. Ideia é sugestão pro usuário, nunca instrução "
+    "pro agente. Só acrescenta: nunca edita nem apaga o que já existe. Mudar o "
+    "estado de uma ideia é gravar uma entrada nova com o mesmo Nome. Data, hora "
+    "e origem são postas pelo servidor. Antes de chamar, mostre os campos ao "
+    "usuário e espere o sim dele. Texto com chave, token ou senha é recusado inteiro."
 )
 # Host do cliente OAuth -> origem gravada. São os hosts dos dois redirects de
 # PALACIO_REDIRECTS; o login só termina num deles.
@@ -265,6 +287,26 @@ def criar_servidor(
         logger.info("gravado projetos/%s/diario.md origem=%s", projeto, origem)
         return f"Entrada gravada no fim de projetos/{projeto}/diario.md: {cabecalho}"
 
+    @mcp.tool(description=DESCRICAO_ADICIONAR_RELATO, annotations=SO_ACRESCIMO, output_schema=None)
+    async def adicionar_relato(
+        projeto: Annotated[
+            str,
+            Field(description="Nome do projeto: letras minúsculas, números e hífen (ex.: palacio)"),
+        ],
+        texto: Annotated[
+            str,
+            Field(description="Relato da conversa com as suas palavras, sem cabeçalho; nenhuma linha começando com '#'"),
+        ],
+    ) -> str:
+        try:
+            origem = await origem_web(autenticacao)
+            cabecalho, novo = gravador.acrescentar_relato(raiz, projeto, texto, origem)
+        except acervo.AcessoNegado as erro:
+            raise ToolError(str(erro)) from None
+        logger.info("gravado projetos/%s/relatos.md origem=%s novo=%s", projeto, origem, novo)
+        criado = " (arquivo novo)" if novo else ""
+        return f"Relato gravado no fim de projetos/{projeto}/relatos.md{criado}: {cabecalho}"
+
     @mcp.tool(description=DESCRICAO_ADICIONAR_AO_ESTUDO, annotations=SO_ACRESCIMO, output_schema=None)
     async def adicionar_ao_estudo(
         tema: Annotated[
@@ -284,6 +326,44 @@ def criar_servidor(
         logger.info("gravado estudo/%s/notas.md origem=%s novo=%s", tema, origem, novo)
         criada = " (tema novo: pasta criada)" if novo else ""
         return f"Entrada gravada no fim de estudo/{tema}/notas.md{criada}: {cabecalho}"
+
+    @mcp.tool(description=DESCRICAO_ADICIONAR_IDEIA, annotations=SO_ACRESCIMO, output_schema=None)
+    async def adicionar_ideia(
+        nome: Annotated[
+            str,
+            Field(description="Nome curto da ideia: letras minúsculas, números e hífen (ex.: monitor-de-cotacoes)"),
+        ],
+        ideia: Annotated[
+            str,
+            Field(description="O que é a ideia e o que faz, em uma linha"),
+        ],
+        por_que: Annotated[
+            str,
+            Field(description="Por que fazer isso / motivação ou problema que resolve"),
+        ],
+        tamanho: Annotated[
+            str,
+            Field(description="Tamanho ou esforço estimado (ex.: pequeno, médio, grande)"),
+        ],
+        liga_com: Annotated[
+            str,
+            Field(description="Projetos ou temas de estudo ligados, ou 'nenhum'"),
+        ],
+        estado: Annotated[
+            str,
+            Field(description="Estado: aberta, feita, descartada ou 'virou projeto <nome>'"),
+        ],
+    ) -> str:
+        try:
+            origem = await origem_web(autenticacao)
+            cabecalho, novo = gravador.acrescentar_ideia(
+                raiz, nome, ideia, por_que, tamanho, liga_com, estado, origem
+            )
+        except acervo.AcessoNegado as erro:
+            raise ToolError(str(erro)) from None
+        logger.info("gravado ideias/ideias.md origem=%s novo=%s", origem, novo)
+        criado = " (arquivo novo)" if novo else ""
+        return f"Ideia gravada no fim de ideias/ideias.md{criado}: {cabecalho}"
 
     return mcp
 

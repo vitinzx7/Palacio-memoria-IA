@@ -1,5 +1,6 @@
-"""Gravador do palácio: só acrescenta, e só em dois lugares:
-projetos/<nome>/diario.md e estudo/<tema>/notas.md.
+"""Gravador do palácio: só acrescenta, e só em quatro lugares:
+projetos/<nome>/diario.md, projetos/<nome>/relatos.md, estudo/<tema>/notas.md
+e ideias/ideias.md.
 
 O arquivo é aberto com O_APPEND, o mesmo modo do 'a' do Python. Com ele o
 sistema operacional manda toda escrita para o fim do arquivo: nem um seek
@@ -38,10 +39,40 @@ class Destino:
     titulo: str  # primeira linha do arquivo novo: "# <titulo>: <nome>"
     rotulo: str  # como o nome aparece nas mensagens: projeto ou tema
     limite: int
+    origens: tuple[str, ...] = ORIGENS  # quem pode gravar aqui
+    aviso: str = ""  # vai no fim de todo cabeçalho de entrada, posto pelo gravador
 
 
 DIARIO = Destino("projetos", "diario.md", "Diário", "projeto", LIMITE_TEXTO)
 ESTUDO = Destino("estudo", "notas.md", "Estudo", "tema", LIMITE_ESTUDO)
+# Relato de conversa feito pelo agente do navegador. A cópia exata só existe no
+# terminal, em conversas/; por isso só as portas web gravam aqui, e o aviso
+# vem do código: o que o modelo escreve no texto é conselho, não garantia.
+AVISO_RELATO = "relato do agente, não é transcrição"
+RELATO = Destino(
+    "projetos", "relatos.md", "Relatos", "projeto", LIMITE_TEXTO,
+    origens=("claude-web", "gpt"), aviso=AVISO_RELATO,
+)
+
+# Sala de ideias: arquivo único, sem subpasta por nome.
+LIMITE_IDEIA = 2000
+ESTADOS_IDEIA = frozenset({"aberta", "feita", "descartada"})
+
+
+def validar_estado_ideia(estado: str) -> str:
+    """Valida o estado da ideia."""
+    if not isinstance(estado, str):
+        raise AcessoNegado("estado precisa ser texto")
+    estado = estado.strip()
+    if estado in ESTADOS_IDEIA:
+        return estado
+    # "virou projeto <nome>" — o nome segue a mesma regex de pasta (só minúsculas, números e hífen).
+    prefixo = "virou projeto "
+    if estado.startswith(prefixo) and NOME_DE_PASTA.fullmatch(estado[len(prefixo):]):
+        return estado
+    raise AcessoNegado(
+        "estado inválido: use aberta, feita, descartada ou 'virou projeto <nome>'"
+    )
 
 # 'a' do Python = O_WRONLY | O_CREAT | O_APPEND. O_NOFOLLOW soma a recusa de
 # diario.md que seja link simbólico: open(..., "a") seguiria o link (até
@@ -51,7 +82,7 @@ FLAGS_ACRESCIMO = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_
 
 def validar_nome(nome: str, destino: Destino) -> None:
     if not isinstance(nome, str) or not NOME_DE_PASTA.fullmatch(nome):
-        exemplo = "palacio" if destino is DIARIO else "linux-logs"
+        exemplo = "palacio" if destino.sala == "projetos" else "linux-logs"
         raise AcessoNegado(
             f"nome de {destino.rotulo} inválido: use só letras minúsculas, números e hífen,"
             f" começando por letra ou número (ex.: {exemplo})"
@@ -145,8 +176,8 @@ def _acrescentar(
 ) -> tuple[str, bool]:
     """Acrescenta uma entrada no fim do arquivo. Devolve o cabeçalho gravado
     e se o arquivo era novo."""
-    if origem not in ORIGENS:
-        raise ValueError(f"origem precisa ser uma de: {', '.join(ORIGENS)}")
+    if origem not in destino.origens:
+        raise ValueError(f"origem precisa ser uma de: {', '.join(destino.origens)}")
     texto = validar_texto(texto, destino.limite)
 
     # Confere antes de criar a pasta (para não criar nada fora do lugar) e de
@@ -159,6 +190,8 @@ def _acrescentar(
     caminho = caminho_conferido(raiz, destino, nome)
 
     cabecalho = f"## {(agora or datetime.now()):%Y-%m-%d %H:%M} [{origem}]"
+    if destino.aviso:
+        cabecalho += f" {destino.aviso}"
     fd = abrir_para_acrescimo(caminho)
     try:
         tamanho = os.fstat(fd).st_size
@@ -187,6 +220,105 @@ def acrescentar_ao_estudo(
     """Acrescenta no fim de estudo/<tema>/notas.md, criando a pasta se o tema
     for novo. Devolve o cabeçalho gravado e se o tema era novo."""
     return _acrescentar(raiz, ESTUDO, tema, texto, origem, agora)
+
+
+def acrescentar_relato(
+    raiz: Path, projeto: str, texto: str, origem: Origem, agora: datetime | None = None
+) -> tuple[str, bool]:
+    """Acrescenta um relato de conversa no fim de projetos/<projeto>/relatos.md.
+    Só claude-web e gpt gravam aqui. Devolve o cabeçalho gravado e se o
+    arquivo era novo."""
+    return _acrescentar(raiz, RELATO, projeto, texto, origem, agora)
+
+
+def _validar_campo_ideia(valor: str, campo: str) -> str:
+    """Valida um campo individual da ideia: não-vazio e sem quebra de linha."""
+    if not isinstance(valor, str):
+        raise AcessoNegado(f"campo '{campo}' precisa ser texto")
+    valor = valor.strip()
+    if not valor:
+        raise AcessoNegado(f"campo '{campo}' não pode ser vazio")
+    if "\n" in valor or "\r" in valor:
+        raise AcessoNegado(f"campo '{campo}' não pode ter quebra de linha")
+    return valor
+
+
+def acrescentar_ideia(
+    raiz: Path,
+    nome: str,
+    ideia: str,
+    por_que: str,
+    tamanho: str,
+    liga_com: str,
+    estado: str,
+    origem: Origem,
+    agora: datetime | None = None,
+) -> tuple[str, bool]:
+    """Acrescenta uma ideia em ideias/ideias.md (caminho fixo, sem subpasta).
+    Devolve o cabeçalho gravado e se o arquivo era novo."""
+    if origem not in ORIGENS:
+        raise ValueError(f"origem precisa ser uma de: {', '.join(ORIGENS)}")
+
+    # Valida cada campo individualmente.
+    nome = _validar_campo_ideia(nome, "Nome")
+    ideia = _validar_campo_ideia(ideia, "Ideia")
+    por_que = _validar_campo_ideia(por_que, "Por que")
+    tamanho = _validar_campo_ideia(tamanho, "Tamanho")
+    liga_com = _validar_campo_ideia(liga_com, "Liga com")
+    estado = validar_estado_ideia(estado)
+
+    # Monta o texto e passa pelo validador (segredos, controle, limite).
+    texto = (
+        f"- Nome: {nome}\n"
+        f"- Ideia: {ideia}\n"
+        f"- Por que: {por_que}\n"
+        f"- Tamanho: {tamanho}\n"
+        f"- Liga com: {liga_com}\n"
+        f"- Estado: {estado}"
+    )
+    texto = validar_texto(texto, LIMITE_IDEIA)
+
+    # Caminho fixo: ideias/ideias.md — sem o nível <nome> do meio.
+    try:
+        raiz_real = raiz.resolve(strict=True)
+        esperado = raiz_real / "ideias" / "ideias.md"
+        real = esperado.resolve()
+    except (OSError, RuntimeError):
+        raise AcessoNegado("caminho inválido") from None
+
+    if not real.is_relative_to(raiz_real):
+        raise AcessoNegado("caminho fora do palácio")
+    if real != esperado:
+        raise AcessoNegado(
+            "ideias/ideias.md precisa ser um arquivo comum, sem link simbólico"
+        )
+
+    # Cria a pasta ideias/ se não existir, e re-verifica.
+    try:
+        esperado.parent.mkdir(exist_ok=True)
+    except OSError:
+        raise AcessoNegado("não foi possível criar a pasta ideias/") from None
+    try:
+        real = esperado.resolve()
+    except (OSError, RuntimeError):
+        raise AcessoNegado("caminho inválido") from None
+    if not real.is_relative_to(raiz_real) or real != esperado:
+        raise AcessoNegado("caminho fora do palácio")
+
+    cabecalho = f"## {(agora or datetime.now()):%Y-%m-%d %H:%M} [{origem}]"
+    fd = abrir_para_acrescimo(esperado)
+    try:
+        tam_arquivo = os.fstat(fd).st_size
+        if tam_arquivo == 0:
+            prefixo = "# Ideias\n\n"
+        elif _termina_com_quebra(esperado, tam_arquivo):
+            prefixo = "\n"
+        else:
+            prefixo = "\n\n"
+        _escrever_tudo(fd, f"{prefixo}{cabecalho}\n{texto}\n".encode("utf-8"))
+    finally:
+        os.close(fd)
+    return cabecalho, tam_arquivo == 0
 
 
 def main(argv: list[str] | None = None) -> int:

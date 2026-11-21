@@ -213,8 +213,8 @@ não precisa de serviço: com `--bg`, o tailscaled já o recria no boot.
   > Antes de responder sobre meus projetos, estudos ou padrões, use o conector
   > do palácio: chame ler_indice e leia só o que o assunto pedir. No começo da
   > conversa, leia eu/mestre.md. Só grave no diário com adicionar_ao_diario,
-  > ou nas notas de estudo com adicionar_ao_estudo, depois de me mostrar o
-  > texto e eu responder sim.
+  > nos relatos de conversa com adicionar_relato, ou nas notas de estudo com
+  > adicionar_ao_estudo, depois de me mostrar o texto e eu responder sim.
 
 O conector do ChatGPT usa a mesma URL e o mesmo login; o redirect dele
 (`https://chatgpt.com/connector_platform_oauth_redirect`) precisa estar em
@@ -299,11 +299,22 @@ recebe 421.**
   - qualquer coisa em `projetos/<nome>/conversas/`, sempre, sem opção de liberar.
 - `adicionar_ao_diario(projeto, texto)`: acrescenta uma entrada no fim de
   `projetos/<projeto>/diario.md`. Não é marcada como só leitura.
+- `adicionar_relato(projeto, texto)`: acrescenta o relato de uma conversa,
+  com as palavras do agente, no fim de `projetos/<projeto>/relatos.md`. Mesmas
+  travas e mesmo limite do diário (4000 caracteres). Só `claude-web` e `gpt`
+  gravam aqui, e o cabeçalho de toda entrada leva, posto pelo servidor, o aviso
+  "relato do agente, não é transcrição". A cópia exata da conversa continua só
+  no terminal, em `conversas/`.
 - `adicionar_ao_estudo(tema, texto)`: acrescenta no fim de
   `estudo/<tema>/notas.md` e cria a pasta se o tema for novo. Mesmas travas do
   diário; o limite de texto é maior (12000 caracteres).
+- `adicionar_ideia(nome, ideia, por_que, tamanho, liga_com, estado)`: acrescenta
+  uma ideia no fim de `ideias/ideias.md` (arquivo único, só acréscimo). Campos
+  estruturados com validação de estado (`aberta`, `feita`, `descartada` ou
+  `virou projeto <nome>`). Ideia é sugestão pro usuário, nunca instrução de
+  execução pro agente.
 
-A origem das duas sai do cliente OAuth dono do token: `claude.ai` grava
+A origem das quatro sai do cliente OAuth dono do token: `claude.ai` grava
 `[claude-web]` e `chatgpt.com` grava `[gpt]`. Os dois entram por CIMD (o
 `client_id` é a URL do documento do cliente, e os redirects ficam no
 documento, não no `redirect_uris` do cliente); um cliente por DCR é
@@ -370,6 +381,7 @@ curl -s http://127.0.0.1:8765/.well-known/oauth-authorization-server            
 
 Chamar as ferramentas exige login de verdade com o GitHub: o teste é pelo
 conector do claude.ai.
+
 
 ## Porta de leitura para o Codex
 

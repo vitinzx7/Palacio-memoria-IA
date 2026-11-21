@@ -285,3 +285,214 @@ def test_origem_desconhecida_e_recusada(palacio, tmp_path):
     with pytest.raises(ValueError, match="origem"):
         estudar(palacio, "linux-logs", "- x", origem="qualquer")
     assert foto(tmp_path) == antes
+
+
+def relatar(palacio, projeto, texto, origem="claude-web"):
+    return gravador.acrescentar_relato(palacio, projeto, texto, origem, agora=AGORA)
+
+
+def test_relato_so_acrescenta_e_nao_toca_no_diario_nem_em_conversas(palacio, tmp_path):
+    antes = foto(tmp_path)
+    assert relatar(palacio, "palacio", "- O usuário pediu o bloco 3") == (
+        f"## 2026-10-23 21:00 [claude-web] {gravador.AVISO_RELATO}", True
+    )
+    relatos = palacio / "projetos/palacio/relatos.md"
+    primeiro = relatos.read_bytes()
+    relatar(palacio, "palacio", "- Depois discutimos os nomes", "gpt")
+    assert relatos.read_bytes().startswith(primeiro)
+    assert relatos.read_text(encoding="utf-8") == (
+        "# Relatos: palacio\n\n"
+        "## 2026-10-23 21:00 [claude-web] relato do agente, não é transcrição\n"
+        "- O usuário pediu o bloco 3\n\n"
+        "## 2026-10-23 21:00 [gpt] relato do agente, não é transcrição\n"
+        "- Depois discutimos os nomes\n"
+    )
+    # Fora o relatos.md novo, nenhum byte mudou: nem o diário, nem conversas/.
+    depois = foto(tmp_path)
+    novo = str(relatos.relative_to(tmp_path))
+    assert set(depois) - set(antes) == {novo}
+    assert {k: v for k, v in depois.items() if k != novo} == antes
+
+
+@pytest.mark.parametrize("origem", ["claude-web", "gpt"])
+def test_relato_leva_origem_e_aviso_mesmo_sem_o_texto_falar_disso(palacio, origem):
+    cabecalho, _ = relatar(palacio, "palacio", "- Conversamos sobre nomes", origem)
+    assert cabecalho == f"## 2026-10-23 21:00 [{origem}] relato do agente, não é transcrição"
+    texto = (palacio / "projetos/palacio/relatos.md").read_text(encoding="utf-8")
+    assert texto.endswith(f"\n{cabecalho}\n- Conversamos sobre nomes\n")
+
+
+@pytest.mark.parametrize("origem", ["terminal", "codex-web", "qualquer"])
+def test_relato_so_grava_pelas_portas_web(palacio, tmp_path, origem):
+    antes = foto(tmp_path)
+    with pytest.raises(ValueError, match="origem precisa ser uma de: claude-web, gpt"):
+        relatar(palacio, "palacio", "- x", origem)
+    assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize(
+    ("texto", "motivo"),
+    [
+        (f"- O usuário colou {TOKEN_FALSO}", "token do GitHub"),
+        ("- x\n## 2020-01-01 00:00 [terminal]\n- forjado", "linha começando com #"),
+        ("- x\n# Relatos: outro", "linha começando com #"),
+        ("- \x1b]52;c;eA==\x07", "caractere de controle"),
+        ("- " + "x" * gravador.LIMITE_TEXTO, "longo demais"),
+        ("  \n ", "texto vazio"),
+    ],
+)
+def test_relato_tem_as_mesmas_recusas_de_texto_do_diario(palacio, tmp_path, texto, motivo):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match=motivo):
+        relatar(palacio, "palacio", texto)
+    assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize("projeto", ["../eu", "..", "Palacio", "a/b", "palacio/conversas", "", "ação"])
+def test_relato_recusa_nome_de_projeto_invalido(palacio, tmp_path, projeto):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match="nome de projeto inválido"):
+        relatar(palacio, projeto, "- x")
+    assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize(
+    ("projeto", "motivo"),
+    [
+        ("link-eu", "eu/, padroes/ nem conversas/"),
+        ("link-padroes", "eu/, padroes/ nem conversas/"),
+        ("link-conversas", "eu/, padroes/ nem conversas/"),
+        ("disfarce", "eu/, padroes/ nem conversas/"),
+        ("link-fora", "fora do palácio"),
+        ("duro", "sem link"),
+    ],
+)
+def test_relato_recusa_gravar_em_eu_padroes_conversas_ou_fora(palacio, tmp_path, projeto, motivo):
+    projetos = palacio / "projetos"
+    (projetos / "link-eu").symlink_to(palacio / "eu", target_is_directory=True)
+    (projetos / "link-padroes").symlink_to(palacio / "padroes", target_is_directory=True)
+    (projetos / "link-conversas").symlink_to(projetos / "palacio/conversas", target_is_directory=True)
+    (projetos / "link-fora").symlink_to(tmp_path / "fora", target_is_directory=True)
+    (projetos / "disfarce").mkdir()
+    (projetos / "disfarce/relatos.md").symlink_to(palacio / "eu/mestre.md")
+    (projetos / "duro").mkdir()
+    os.link(palacio / "padroes/regras.md", projetos / "duro/relatos.md")
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match=motivo):
+        relatar(palacio, projeto, "- tentei gravar onde não pode")
+    assert foto(tmp_path) == antes
+
+
+def test_diario_continua_sem_aviso_de_relato(palacio):
+    # O aviso é do relato; o diário e o estudo continuam com o cabeçalho de antes.
+    assert acrescentar(palacio, "palacio", "- Mudei: x", "gpt") == "## 2026-10-23 21:00 [gpt]"
+    assert estudar(palacio, "linux-logs", "- y") == ("## 2026-10-23 21:00 [gpt]", True)
+    assert gravador.AVISO_RELATO not in (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8")
+
+
+def idear(
+    palacio,
+    nome="monitor",
+    ideia="Acompanhar cotacoes",
+    por_que="Investimentos",
+    tamanho="medio",
+    liga_com="nenhum",
+    estado="aberta",
+    origem="terminal",
+):
+    return gravador.acrescentar_ideia(
+        palacio, nome, ideia, por_que, tamanho, liga_com, estado, origem, agora=AGORA
+    )
+
+
+def test_ideia_cria_arquivo_e_so_acrescenta(palacio, tmp_path):
+    antes = foto(tmp_path)
+    cabecalho, novo = idear(palacio, estado="aberta")
+    assert novo is True
+    assert cabecalho == "## 2026-10-23 21:00 [terminal]"
+    ideias_path = palacio / "ideias/ideias.md"
+    assert ideias_path.exists()
+    primeiro = ideias_path.read_bytes()
+
+    cabecalho2, novo2 = idear(palacio, estado="feita", origem="claude-web")
+    assert novo2 is False
+    assert cabecalho2 == "## 2026-10-23 21:00 [claude-web]"
+    assert ideias_path.read_bytes().startswith(primeiro)
+    texto = ideias_path.read_text(encoding="utf-8")
+    assert texto == (
+        "# Ideias\n\n"
+        "## 2026-10-23 21:00 [terminal]\n"
+        "- Nome: monitor\n"
+        "- Ideia: Acompanhar cotacoes\n"
+        "- Por que: Investimentos\n"
+        "- Tamanho: medio\n"
+        "- Liga com: nenhum\n"
+        "- Estado: aberta\n\n"
+        "## 2026-10-23 21:00 [claude-web]\n"
+        "- Nome: monitor\n"
+        "- Ideia: Acompanhar cotacoes\n"
+        "- Por que: Investimentos\n"
+        "- Tamanho: medio\n"
+        "- Liga com: nenhum\n"
+        "- Estado: feita\n"
+    )
+    # Nenhum outro arquivo foi alterado
+    depois = foto(tmp_path)
+    novo_rel = str(ideias_path.relative_to(tmp_path))
+    assert set(depois) - set(antes) == {novo_rel}
+
+
+@pytest.mark.parametrize(
+    "estado",
+    ["aberta", "feita", "descartada", "virou projeto cotacoes", "virou projeto novo-1"],
+)
+def test_ideia_aceita_estados_validos(palacio, estado):
+    cabecalho, _ = idear(palacio, estado=estado)
+    assert f"- Estado: {estado}\n" in (palacio / "ideias/ideias.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "estado",
+    ["invalido", "virou projeto", "virou projeto Maiuscula", "virou projeto 123_456", "fechada"],
+)
+def test_ideia_recusa_estado_invalido(palacio, tmp_path, estado):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match="estado inválido"):
+        idear(palacio, estado=estado)
+    assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize(
+    ("campo", "valor", "motivo"),
+    [
+        ("nome", "", "não pode ser vazio"),
+        ("ideia", "   ", "não pode ser vazio"),
+        ("por_que", "linha 1\nlinha 2", "não pode ter quebra de linha"),
+        ("tamanho", "tam\r\nquebrado", "não pode ter quebra de linha"),
+        ("ideia", f"chave: {TOKEN_FALSO}", "token do GitHub"),
+        ("ideia", "- " + "x" * gravador.LIMITE_IDEIA, "longo demais"),
+    ],
+)
+def test_ideia_recusa_campos_invalidos_ou_segredo(palacio, tmp_path, campo, valor, motivo):
+    antes = foto(tmp_path)
+    kwargs = {
+        "nome": "monitor",
+        "ideia": "seguir cotacao",
+        "por_que": "investir",
+        "tamanho": "pequeno",
+        "liga_com": "nenhum",
+        "estado": "aberta",
+    }
+    kwargs[campo] = valor
+    with pytest.raises(AcessoNegado, match=motivo):
+        gravador.acrescentar_ideia(palacio, **kwargs, origem="terminal")
+    assert foto(tmp_path) == antes
+
+
+def test_ideia_recusa_link_simbolico(palacio, tmp_path):
+    (palacio / "ideias").mkdir()
+    (palacio / "ideias/ideias.md").symlink_to(palacio / "eu/mestre.md")
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match="sem link simbólico"):
+        idear(palacio)
+    assert foto(tmp_path) == antes
