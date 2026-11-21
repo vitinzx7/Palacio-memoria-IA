@@ -44,7 +44,7 @@ USUARIOS = {
     "gho_impostor": {"id": 999, "login": "Dono-Teste"},
 }
 CODIGOS = {"codigo-dono": "gho_dono", "codigo-outro": "gho_outro", "codigo-impostor": "gho_impostor"}
-FERRAMENTAS = {"ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo"}
+FERRAMENTAS = {"ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo", "adicionar_ideia"}
 
 
 class GitHubFalso:
@@ -217,6 +217,7 @@ async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(pal
                 ("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: invadi"}),
                 ("adicionar_relato", {"projeto": "palacio", "texto": "- invadi"}),
                 ("adicionar_ao_estudo", {"tema": "invasao", "texto": "- invadi"}),
+                ("adicionar_ideia", {"nome": "invadi", "ideia": "x", "por_que": "y", "tamanho": "z", "liga_com": "w", "estado": "aberta"}),
             ]
             for nome, argumentos in chamadas:
                 with pytest.raises(ToolError) as erro:
@@ -224,6 +225,7 @@ async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(pal
                 assert NAO_PERMITIDO in str(erro.value)
     assert diario.read_bytes() == antes
     assert not (palacio / "projetos/palacio/relatos.md").exists()
+    assert not (palacio / "ideias/ideias.md").exists()
 
 
 async def test_meu_usuario_usa_as_tres_ferramentas(palacio, tmp_path, github):
@@ -315,11 +317,13 @@ async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github,
                 ("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- x"}),
                 ("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: x"}),
                 ("adicionar_relato", {"projeto": "palacio", "texto": "- x"}),
+                ("adicionar_ideia", {"nome": "invasao", "ideia": "x", "por_que": "y", "tamanho": "z", "liga_com": "w", "estado": "aberta"}),
             ]:
                 with pytest.raises(ToolError, match="nada foi gravado"):
                     await cliente.call_tool(nome, argumentos)
     assert not (palacio / "estudo/linux-logs").exists()
     assert not (palacio / "projetos/palacio/relatos.md").exists()
+    assert not (palacio / "ideias/ideias.md").exists()
     assert (palacio / "projetos/palacio/diario.md").read_bytes() == antes
     assert any("origem web não identificada: cliente=registrado hosts=outro-cliente.example" in r for r in logs)
 

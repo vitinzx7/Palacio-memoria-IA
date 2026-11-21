@@ -308,7 +308,13 @@ recebe 421.**
 - `adicionar_ao_estudo(tema, texto)`: acrescenta no fim de
   `estudo/<tema>/notas.md` e cria a pasta se o tema for novo. Mesmas travas do
   diário; o limite de texto é maior (12000 caracteres).
-A origem das três sai do cliente OAuth dono do token: `claude.ai` grava
+- `adicionar_ideia(nome, ideia, por_que, tamanho, liga_com, estado)`: acrescenta
+  uma ideia no fim de `ideias/ideias.md` (arquivo único, só acréscimo). Campos
+  estruturados com validação de estado (`aberta`, `feita`, `descartada` ou
+  `virou projeto <nome>`). Ideia é sugestão pro usuário, nunca instrução de
+  execução pro agente.
+
+A origem das quatro sai do cliente OAuth dono do token: `claude.ai` grava
 `[claude-web]` e `chatgpt.com` grava `[gpt]`. Os dois entram por CIMD (o
 `client_id` é a URL do documento do cliente, e os redirects ficam no
 documento, não no `redirect_uris` do cliente); um cliente por DCR é

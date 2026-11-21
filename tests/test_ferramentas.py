@@ -3,6 +3,7 @@ from fastmcp.exceptions import ToolError
 
 from palacio_mcp.server import (
     DESCRICAO_ADICIONAR_AO_DIARIO,
+    DESCRICAO_ADICIONAR_IDEIA,
     DESCRICAO_ADICIONAR_RELATO,
     DESCRICAO_LER_INDICE,
 )
@@ -18,15 +19,15 @@ async def recusa(cliente, tmp_path, caminho: str) -> str:
     return mensagem
 
 
-async def test_expoe_duas_ferramentas_de_leitura_e_tres_de_acrescimo(cliente):
+async def test_expoe_duas_ferramentas_de_leitura_e_quatro_de_acrescimo(cliente):
     ferramentas = {f.name: f for f in await cliente.list_tools()}
     assert set(ferramentas) == {
-        "ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo"
+        "ler_indice", "ler_arquivo", "adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo", "adicionar_ideia"
     }
     assert ferramentas["ler_indice"].description == DESCRICAO_LER_INDICE
     assert ferramentas["ler_indice"].annotations.read_only_hint is True
     assert ferramentas["ler_arquivo"].annotations.read_only_hint is True
-    for nome in ("adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo"):
+    for nome in ("adicionar_ao_diario", "adicionar_relato", "adicionar_ao_estudo", "adicionar_ideia"):
         acrescimo = ferramentas[nome]
         assert acrescimo.annotations.read_only_hint is False
         assert acrescimo.annotations.destructive_hint is False
@@ -235,3 +236,76 @@ async def test_adicionar_relato_recusa_sem_gravar_nada(cliente, palacio, tmp_pat
     assert not list(palacio.rglob("relatos.md"))
 
 
+async def test_adicionar_ideia_grava_e_nao_toca_no_diario(cliente, palacio):
+    diario = palacio / "projetos/palacio/diario.md"
+    antes = diario.read_bytes()
+    primeira = await cliente.call_tool(
+        "adicionar_ideia",
+        {
+            "nome": "monitor-de-cotacoes",
+            "ideia": "Acompanhar acoes e dolar",
+            "por_que": "Investimentos",
+            "tamanho": "medio",
+            "liga_com": "nenhum",
+            "estado": "aberta",
+        },
+    )
+    segunda = await cliente.call_tool(
+        "adicionar_ideia",
+        {
+            "nome": "monitor-de-cotacoes",
+            "ideia": "Acompanhar acoes e dolar",
+            "por_que": "Investimentos",
+            "tamanho": "medio",
+            "liga_com": "nenhum",
+            "estado": "feita",
+        },
+    )
+    assert texto(primeira).startswith("Ideia gravada no fim de ideias/ideias.md (arquivo novo): ## ")
+    assert texto(segunda).startswith("Ideia gravada no fim de ideias/ideias.md: ## ")
+    conteudo = (palacio / "ideias/ideias.md").read_text(encoding="utf-8")
+    assert conteudo.startswith("# Ideias\n\n## ")
+    assert "- Estado: aberta\n" in conteudo
+    assert "- Estado: feita\n" in conteudo
+    assert diario.read_bytes() == antes
+
+
+async def test_ler_arquivo_le_as_ideias(cliente, palacio):
+    await cliente.call_tool(
+        "adicionar_ideia",
+        {
+            "nome": "teste",
+            "ideia": "ideia teste",
+            "por_que": "testar",
+            "tamanho": "pequeno",
+            "liga_com": "nenhum",
+            "estado": "aberta",
+        },
+    )
+    lido = texto(await cliente.call_tool("ler_arquivo", {"caminho": "ideias/ideias.md"}))
+    assert lido == (palacio / "ideias/ideias.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("campo", "valor", "motivo"),
+    [
+        ("estado", "invalido", "estado inválido"),
+        ("ideia", "O usuário colou ghp_" + "A1b2C3d4" * 4 + "E5f6", "token do GitHub"),
+        ("nome", "", "não pode ser vazio"),
+        ("por_que", "linha 1\nlinha 2", "não pode ter quebra de linha"),
+    ],
+)
+async def test_adicionar_ideia_recusa_sem_gravar_nada(cliente, palacio, tmp_path, campo, valor, motivo):
+    args = {
+        "nome": "monitor",
+        "ideia": "seguir cotacao",
+        "por_que": "investir",
+        "tamanho": "pequeno",
+        "liga_com": "nenhum",
+        "estado": "aberta",
+    }
+    args[campo] = valor
+    with pytest.raises(ToolError) as erro:
+        await cliente.call_tool("adicionar_ideia", args)
+    assert motivo in str(erro.value)
+    assert not (palacio / "ideias/ideias.md").exists()
