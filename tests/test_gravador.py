@@ -1,5 +1,6 @@
 import fcntl
 import os
+import shlex
 import subprocess
 import sys
 from datetime import datetime
@@ -496,3 +497,16 @@ def test_ideia_recusa_link_simbolico(palacio, tmp_path):
     with pytest.raises(AcessoNegado, match="sem link simbólico"):
         idear(palacio)
     assert foto(tmp_path) == antes
+
+
+def test_servico_libera_escrita_em_toda_sala_do_gravador():
+    servico = (RAIZ_DO_PROJETO / "deploy/palacio-mcp.service").read_text(encoding="utf-8")
+    (linha,) = [l for l in servico.splitlines() if l.startswith("ReadWritePaths=")]
+    liberados = shlex.split(linha.removeprefix("ReadWritePaths="))
+    palacio = "/home/usuario/palacio"
+    salas = [d.sala for d in (gravador.DIARIO, gravador.RELATO, gravador.ESTUDO)] + ["ideias"]
+    for sala in salas:
+        assert f"{palacio}/{sala}" in liberados
+    # Nem eu/ e padroes/, nem o palácio inteiro (que levaria os dois junto).
+    for proibido in (palacio, f"{palacio}/eu", f"{palacio}/padroes"):
+        assert proibido not in liberados

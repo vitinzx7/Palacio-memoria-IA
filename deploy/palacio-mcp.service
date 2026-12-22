@@ -21,7 +21,7 @@ UMask=0077
 # eu/ e padroes/ ficam fora da lista, então nem um bug no código grava lá.
 ProtectHome=read-only
 ProtectSystem=strict
-ReadWritePaths=/home/usuario/palacio/projetos /home/usuario/palacio/estudo "/home/usuario/palacio-mcp/.dados"
+ReadWritePaths=/home/usuario/palacio/projetos /home/usuario/palacio/estudo /home/usuario/palacio/ideias "/home/usuario/palacio-mcp/.dados"
 NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes

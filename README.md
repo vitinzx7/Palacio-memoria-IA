@@ -179,17 +179,19 @@ GitHub manda.
 `deploy/palacio-mcp.service` sobe o servidor no boot e o reinicia se cair
 (`Restart=on-failure`). O log vai para o journal. Além disso, ele deixa a home
 só leitura para o processo e libera escrita só em `~/palacio/projetos`,
-`~/palacio/estudo` e `.dados/`: `eu/` e `padroes/` ficam protegidos pelo
-sistema operacional, além do código. A sintaxe passa no `systemd-analyze verify`.
+`~/palacio/estudo`, `~/palacio/ideias` e `.dados/`: `eu/` e `padroes/` ficam
+protegidos pelo sistema operacional, além do código. A sintaxe passa no
+`systemd-analyze verify`.
 
 Mudou o arquivo no repo? Copie de novo, `sudo systemctl daemon-reload` e
-`sudo systemctl restart palacio-mcp`: o systemd usa a cópia de `/etc`.
+`sudo systemctl restart palacio-mcp`: o systemd usa a cópia de `/etc`. Se a
+mudança liberou uma pasta nova, crie a pasta antes (`mkdir -p`).
 
 Para instalar:
 
 ```bash
 cd ~/palacio-mcp
-mkdir -p .dados                     # o ReadWritePaths exige que a pasta exista
+mkdir -p .dados ~/palacio/ideias    # o ReadWritePaths exige que as pastas existam
 kill $(ss -ltnpH 'sport = :8765' | grep -o 'pid=[0-9]*' | cut -d= -f2)   # para o servidor do nohup
 sudo cp deploy/palacio-mcp.service /etc/systemd/system/
 sudo systemctl daemon-reload
