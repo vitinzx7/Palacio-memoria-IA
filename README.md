@@ -1,5 +1,7 @@
 # palacio-mcp
 
+[![Testes](https://github.com/vitinzx7/Palacio-memoria-IA/actions/workflows/testes.yml/badge.svg?branch=main)](https://github.com/vitinzx7/Palacio-memoria-IA/actions/workflows/testes.yml)
+
 Servidor MCP do Palácio de Memória. É a porta do navegador: o claude.ai lê o
 acervo (`~/palacio`) por aqui. A porta do terminal não usa este servidor; o
 Claude Code lê os arquivos direto.
