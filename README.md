@@ -19,6 +19,7 @@ palacio_mcp/
   gravador.py      acréscimo no diário (usado pelo servidor e pelo /registrar)
   server.py        servidor FastMCP com as ferramentas
 tests/             pytest (acervo falso e GitHub falso, nunca o ~/palacio nem a rede)
+.github/workflows/ CI: roda os testes no GitHub em cada PR e em cada push na main
 .env.example       modelo do .env
 deploy/            proposta de serviço systemd (não instalada)
 .dados/            criada pelo servidor: registros e tokens do OAuth, cifrados (no .gitignore)
@@ -369,6 +370,9 @@ Automático (inclui o login de ponta a ponta com um GitHub falso):
 ```bash
 .venv/bin/python -m pytest -v
 ```
+
+O mesmo comando roda no GitHub Actions em cada PR e em cada push na `main`
+(`.github/workflows/testes.yml`), numa máquina limpa e sem `.env`.
 
 Manual, com o servidor rodando:
 
