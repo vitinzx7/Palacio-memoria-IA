@@ -5,6 +5,8 @@ import re
 import resource
 import shlex
 import stat
+import subprocess
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
@@ -303,6 +305,32 @@ def test_conferir_abre_sem_escrever(contador):
     contador.pasta.chmod(0o755)
     with pytest.raises(FalhaNoContador):
         contador.conferir()
+
+
+def test_servidor_nao_sobe_se_o_contador_nao_abre(dados, palacio):
+    # Processo à parte, porque o main() troca o log e a saída do processo inteiro.
+    codigo = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from fastmcp import FastMCP\n"
+        "from palacio_mcp import config, server\n"
+        "dados, acervo = map(Path, sys.argv[1:])\n"
+        "login = config.Login('http://127.0.0.1', 'dono-teste', 'cliente-teste', 'segredo-apenas-do-teste-local')\n"
+        "config.PASTA_DADOS = dados\n"
+        "config.carregar = lambda: config.Config(acervo, 8765, login)\n"
+        "FastMCP.run = lambda *args, **kwargs: print('subiu')\n"
+        "server.main()\n"
+        "dados.chmod(0o755)\n"
+        "server.main()\n"
+    )
+    resultado = subprocess.run(
+        [sys.executable, "-c", codigo, str(dados), str(palacio)],
+        capture_output=True, encoding="utf-8", cwd=config.PROJETO,
+    )
+    assert resultado.stdout == "subiu\n"  # só da primeira vez, com a pasta em 700
+    assert resultado.returncode == 1
+    assert f"Conserto: chmod 700 {shlex.quote(str(dados))}" in resultado.stderr
+    assert (dados / "uso.jsonl").read_bytes() == b""
 
 
 def test_pasta_padrao_e_a_dados_do_projeto(tmp_path, monkeypatch):

@@ -1,8 +1,10 @@
 """Servidor MCP do palácio: lê o acervo e só acrescenta no diário, nos relatos de conversa, nas notas de estudo e nas ideias."""
 
+import asyncio
 import logging
 import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
@@ -18,6 +20,7 @@ from starlette.middleware import Middleware
 
 from . import acervo, config, gravador, porta_codex
 from .autenticacao import LimiteDeLogin, provedor_github, so_o_usuario
+from .contador import Contador, FalhaNoContador
 from .tokens import Cadastro
 
 DESCRICAO_LER_INDICE = (
@@ -188,8 +191,9 @@ def instalar_log_seguro() -> None:
         logging.setLogRecordFactory(_uma_linha_por_registro(fabrica))
 
 
-async def origem_web(autenticacao: AuthProvider | None) -> gravador.Origem:
-    """Qual cliente web está gravando, pelo cliente OAuth dono do token.
+async def identificar_cliente(autenticacao: AuthProvider | None) -> gravador.Origem | None:
+    """Qual cliente web está chamando, pelo cliente OAuth dono do token, ou None
+    se não der para saber.
 
     Os hosts vêm de três lugares, conforme o tipo de cliente:
     - CIMD (claude.ai e ChatGPT): o client_id é a URL do documento do cliente,
@@ -198,8 +202,7 @@ async def origem_web(autenticacao: AuthProvider | None) -> gravador.Origem:
     - registro dinâmico (DCR): os redirects ficam em redirect_uris.
 
     É registro, não permissão: quem chega aqui já passou pelo login e pela
-    lista de permitidos. Sem como dizer quem é, nada é gravado: entrada sem
-    dono certo estragaria o registro de quem escreveu o quê."""
+    lista de permitidos."""
     if autenticacao is None:
         return "claude-web"  # só o servidor em memória dos testes, sem login
     tipo, hosts = "sem-token", set()
@@ -223,7 +226,16 @@ async def origem_web(autenticacao: AuthProvider | None) -> gravador.Origem:
         return origens.pop()
     # Hosts e tipo de cliente não são segredo; o token e o client_id ficam fora.
     logger.info("origem web não identificada: cliente=%s hosts=%s", tipo, ",".join(sorted(h or "?" for h in hosts)) or "-")
-    raise acervo.AcessoNegado("não deu para saber se quem grava é o claude.ai ou o ChatGPT; nada foi gravado")
+    return None
+
+
+async def origem_web(autenticacao: AuthProvider | None) -> gravador.Origem:
+    """Qual cliente web está gravando. Sem como dizer quem é, nada é gravado:
+    entrada sem dono certo estragaria o registro de quem escreveu o quê."""
+    origem = await identificar_cliente(autenticacao)
+    if origem is None:
+        raise acervo.AcessoNegado("não deu para saber se quem grava é o claude.ai ou o ChatGPT; nada foi gravado")
+    return origem
 
 
 def criar_servidor(
@@ -248,25 +260,38 @@ def criar_servidor(
     mcp = FastMCP("palacio", auth=autenticacao, middleware=middleware, mask_error_details=True)
     porta_codex.registrar(mcp, raiz, Cadastro(pasta_tokens if pasta_tokens is not None else config.PASTA_DADOS), limites_codex)
 
-    # output_schema=None: devolve o texto uma vez só, sem a cópia {"result": ...}.
-    @mcp.tool(description=DESCRICAO_LER_INDICE, annotations=SO_LEITURA, output_schema=None)
-    def ler_indice() -> str:
+    contador = Contador()
+
+    async def ler_e_anotar(caminho: str, leitura: Callable[[], str]) -> str:
+        """O texto só sai depois que a linha do contador foi gravada."""
+        # Cliente não reconhecido ainda lê: já passou pelo login e pela lista de permitidos.
+        porta = await identificar_cliente(autenticacao) or "desconhecida"
+
+        def ler() -> str:
+            with contador.operacao(porta, "ler", caminho) as op:
+                texto = leitura()
+                op.aceitar(texto)
+            return texto
+
         try:
-            return acervo.ler_indice(raiz)
-        except acervo.AcessoNegado as erro:
+            # Em outra thread, para o disco não parar os outros pedidos.
+            return await asyncio.to_thread(ler)
+        except (acervo.AcessoNegado, FalhaNoContador) as erro:
             raise ToolError(str(erro)) from None
 
+    # output_schema=None: devolve o texto uma vez só, sem a cópia {"result": ...}.
+    @mcp.tool(description=DESCRICAO_LER_INDICE, annotations=SO_LEITURA, output_schema=None)
+    async def ler_indice() -> str:
+        return await ler_e_anotar("INDEX.md", lambda: acervo.ler_indice(raiz))
+
     @mcp.tool(description=DESCRICAO_LER_ARQUIVO, annotations=SO_LEITURA, output_schema=None)
-    def ler_arquivo(
+    async def ler_arquivo(
         caminho: Annotated[
             str,
             Field(description="Caminho relativo ao palácio, ex.: projetos/palacio/diario.md"),
         ],
     ) -> str:
-        try:
-            return acervo.ler_arquivo(raiz, caminho)
-        except acervo.AcessoNegado as erro:
-            raise ToolError(str(erro)) from None
+        return await ler_e_anotar(caminho, lambda: acervo.ler_arquivo(raiz, caminho))
 
     @mcp.tool(description=DESCRICAO_ADICIONAR_AO_DIARIO, annotations=SO_ACRESCIMO, output_schema=None)
     async def adicionar_ao_diario(
@@ -391,6 +416,10 @@ def main() -> None:
         cfg = config.carregar()
     except ValueError as erro:
         sys.exit(f"configuração inválida: {erro}")
+    try:
+        Contador().conferir()
+    except FalhaNoContador as falha:
+        sys.exit(f"contador de uso não abriu: {falha.detalhe}")
     autenticacao = provedor_github(cfg.login, config.PASTA_DADOS)
     servidor = criar_servidor(
         cfg.palacio_dir, autenticacao, cfg.login.usuario_github, cfg.login.id_github

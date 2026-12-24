@@ -1,6 +1,7 @@
 import pytest
 from fastmcp.exceptions import ToolError
 
+from palacio_mcp.contador import FalhaNoContador
 from palacio_mcp.server import (
     DESCRICAO_ADICIONAR_AO_DIARIO,
     DESCRICAO_ADICIONAR_IDEIA,
@@ -118,7 +119,7 @@ async def test_arquivo_inexistente(cliente, tmp_path):
     assert "não encontrado" in await recusa(cliente, tmp_path, "projetos/palacio/nao-existe.md")
 
 
-async def test_erro_inesperado_nao_vaza_detalhe(cliente, tmp_path, palacio):
+async def test_erro_inesperado_nao_vaza_detalhe(cliente, tmp_path, palacio, uso):
     # Sem permissão de leitura, o Python levanta PermissionError com o caminho
     # na mensagem; o servidor precisa trocar isso por uma mensagem genérica.
     diario = palacio / "projetos" / "palacio" / "diario.md"
@@ -128,6 +129,56 @@ async def test_erro_inesperado_nao_vaza_detalhe(cliente, tmp_path, palacio):
     finally:
         diario.chmod(0o644)
     assert "Permission" not in mensagem and "diario.md" not in mensagem
+    [linha] = uso()
+    assert (linha["resultado"], linha["motivo"], linha["caracteres"]) == ("falhou", "PermissionError", 0)
+
+
+LEITURAS = [("ler_indice", {}), ("ler_arquivo", {"caminho": "projetos/palacio/diario.md"})]
+
+
+@pytest.mark.parametrize(("ferramenta", "argumentos"), LEITURAS, ids=["indice", "arquivo"])
+async def test_leitura_anota_quanto_saiu_e_nunca_o_texto(cliente, palacio, dados, uso, ferramenta, argumentos):
+    caminho = argumentos.get("caminho", "INDEX.md")
+    (palacio / caminho).write_text("# Título\n\nfrase única do coração\n", encoding="utf-8")
+    entregue = texto(await cliente.call_tool(ferramenta, argumentos))
+    assert "frase única do coração" in entregue
+    [linha] = uso()
+    assert {campo: linha[campo] for campo in linha if campo not in ("id", "quando")} == {
+        "porta": "claude-web", "acao": "ler", "caminho": caminho,
+        "caracteres": len(entregue), "resultado": "aceito", "motivo": None,
+    }
+    assert "frase" not in (dados / "uso.jsonl").read_text()
+
+
+async def test_indice_conta_o_texto_entregue_e_nao_o_tamanho_do_arquivo(cliente, palacio, uso):
+    entregue = texto(await cliente.call_tool("ler_indice"))
+    # O servidor acrescenta a lista de pastas, e ela também ocupa contexto.
+    assert uso()[0]["caracteres"] == len(entregue) > len((palacio / "INDEX.md").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("caminho", "motivo"),
+    [
+        ("../../etc/passwd", "só arquivos .md podem ser lidos"),
+        ("../../fora/segredo.md", "caminho fora do palácio"),
+        ("projetos/palacio/conversas/sessao.md", "conversas/ não é lida por esta porta"),
+    ],
+)
+async def test_leitura_recusada_e_anotada_com_o_motivo(cliente, tmp_path, uso, caminho, motivo):
+    await recusa(cliente, tmp_path, caminho)
+    [linha] = uso()
+    assert (linha["caminho"], linha["resultado"], linha["motivo"], linha["caracteres"]) == (caminho, "recusado", motivo, 0)
+
+
+@pytest.mark.parametrize(("ferramenta", "argumentos"), LEITURAS, ids=["indice", "arquivo"])
+async def test_sem_contador_nada_e_entregue(logs, cliente, dados, ferramenta, argumentos):
+    dados.mkdir()
+    dados.chmod(0o755)
+    with pytest.raises(ToolError) as erro:
+        await cliente.call_tool(ferramenta, argumentos)
+    # O aviso e mais nada: nem o texto lido, nem a pasta do sistema, que só vai para o log.
+    assert str(erro.value) == str(FalhaNoContador("detalhe"))
+    assert [registro for registro in logs if f"{dados} precisa ser" in registro and "chmod 700" in registro]
 
 
 async def test_adicionar_ao_diario_grava_com_origem_claude_web(cliente, palacio):

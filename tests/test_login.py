@@ -204,7 +204,7 @@ async def test_sem_token_e_recusado(palacio, tmp_path, github):
         assert "resource_metadata=" in resposta.headers["www-authenticate"]
 
 
-async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(palacio, tmp_path, github):
+async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(palacio, tmp_path, github, uso):
     diario = palacio / "projetos/palacio/diario.md"
     antes = diario.read_bytes()
     async with servidor(palacio, tmp_path / "dados", github) as rodando:
@@ -226,6 +226,8 @@ async def test_outro_usuario_autenticado_e_recusado_pela_lista_de_permitidos(pal
     assert diario.read_bytes() == antes
     assert not (palacio / "projetos/palacio/relatos.md").exists()
     assert not (palacio / "ideias/ideias.md").exists()
+    # Fora do contador: senão, qualquer conta do GitHub encheria o disco e travaria as leituras do dono.
+    assert uso() == []
 
 
 async def test_meu_usuario_usa_as_tres_ferramentas(palacio, tmp_path, github):
@@ -306,12 +308,39 @@ async def test_origem_gravada_vem_do_cliente_oauth(palacio, tmp_path, github, ci
     assert relatos.endswith(f" [{origem}] relato do agente, não é transcrição\n- Conversamos\n")
 
 
+OUTRO_CLIENTE = "https://outro-cliente.example/callback"
+
+
+@pytest.mark.parametrize(
+    ("client_id", "redirect", "porta"),
+    [
+        ("https://claude.ai/oauth/mcp-oauth-client-metadata", CALLBACK_CLAUDE, "claude-web"),
+        ("https://chatgpt.com/oauth/client.json", CALLBACK_GPT, "gpt"),
+        (None, CALLBACK_CLAUDE, "claude-web"),  # registro dinâmico (DCR)
+        (None, CALLBACK_GPT, "gpt"),
+        (None, OUTRO_CLIENTE, "desconhecida"),  # não grava, mas lê
+    ],
+)
+async def test_leitura_e_anotada_com_a_porta_de_quem_pediu(palacio, tmp_path, github, cimd_falso, uso, client_id, redirect, porta):
+    login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, CALLBACK_GPT, OUTRO_CLIENTE))
+    async with servidor(palacio, tmp_path / "dados", github, login=login) as rodando:
+        token = await entrar(rodando, "codigo-dono", [], redirect=redirect, client_id=client_id)
+        async with rodando.client(auth=token) as cliente:
+            indice = await cliente.call_tool("ler_indice")
+            arquivo = await cliente.call_tool("ler_arquivo", {"caminho": "projetos/palacio/diario.md"})
+    assert indice.content[0].text.startswith("# Índice de teste\n")
+    assert arquivo.content[0].text == "# Diário: palacio\n"
+    assert [(linha["porta"], linha["caminho"], linha["resultado"]) for linha in uso()] == [
+        (porta, "INDEX.md", "aceito"),
+        (porta, "projetos/palacio/diario.md", "aceito"),
+    ]
+
+
 async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github, logs):
-    outro = "https://outro-cliente.example/callback"
-    login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, outro))
+    login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, OUTRO_CLIENTE))
     antes = (palacio / "projetos/palacio/diario.md").read_bytes()
     async with servidor(palacio, tmp_path / "dados", github, login=login) as rodando:
-        token = await entrar(rodando, "codigo-dono", [], redirect=outro)
+        token = await entrar(rodando, "codigo-dono", [], redirect=OUTRO_CLIENTE)
         async with rodando.client(auth=token) as cliente:
             for nome, argumentos in [
                 ("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- x"}),
