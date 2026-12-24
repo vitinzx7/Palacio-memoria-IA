@@ -24,7 +24,7 @@ def _servir(sock, raiz, pasta_tokens, pasta_oauth):
     servidor.run(sockets=[sock])
 
 
-def test_servidor_tcp_e_cliente_portatil(palacio, tmp_path, monkeypatch):
+def test_servidor_tcp_e_cliente_portatil(palacio, tmp_path, monkeypatch, uso):
     # Importa o cliente independente, como ele seria copiado para outro repo.
     import importlib.util
 
@@ -64,6 +64,12 @@ def test_servidor_tcp_e_cliente_portatil(palacio, tmp_path, monkeypatch):
             cadastro.revogar("smoke")
             with pytest.raises(cliente.FalhaDeConsulta, match="HTTP 401"):
                 cliente.consultar("indice")
+        # O servidor é outro processo; os dois 401 ficaram fora.
+        assert [(linha["porta"], linha["caminho"], linha["resultado"]) for linha in uso()] == [
+            ("codex-web", "/codex/indice", "aceito"),
+            ("codex-web", "INDEX.md", "aceito"),
+            ("codex-web", "eu/mestre.md", "recusado"),
+        ]
     finally:
         processo.terminate()
         processo.join(timeout=10)
