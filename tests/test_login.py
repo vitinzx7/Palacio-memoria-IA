@@ -290,7 +290,7 @@ def cimd_falso(monkeypatch):
         (None, CALLBACK_GPT, "gpt"),
     ],
 )
-async def test_origem_gravada_vem_do_cliente_oauth(palacio, tmp_path, github, cimd_falso, client_id, redirect, origem):
+async def test_origem_gravada_vem_do_cliente_oauth(palacio, tmp_path, github, cimd_falso, uso, client_id, redirect, origem):
     login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, CALLBACK_GPT))
     async with servidor(palacio, tmp_path / "dados", github, login=login) as rodando:
         token = await entrar(rodando, "codigo-dono", [], redirect=redirect, client_id=client_id)
@@ -298,14 +298,24 @@ async def test_origem_gravada_vem_do_cliente_oauth(palacio, tmp_path, github, ci
             estudo = await cliente.call_tool("adicionar_ao_estudo", {"tema": "linux-logs", "texto": "- journalctl -u"})
             diario = await cliente.call_tool("adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: x"})
             relato = await cliente.call_tool("adicionar_relato", {"projeto": "palacio", "texto": "- Conversamos"})
+            ideia = await cliente.call_tool(
+                "adicionar_ideia",
+                {"nome": "busca", "ideia": "x", "por_que": "y", "tamanho": "z", "liga_com": "w", "estado": "aberta"},
+            )
     assert "(tema novo: pasta criada)" in estudo.content[0].text
-    for resultado in (estudo, diario):
+    for resultado in (estudo, diario, ideia):
         assert resultado.content[0].text.endswith(f" [{origem}]")
     assert relato.content[0].text.endswith(f" [{origem}] relato do agente, não é transcrição")
     notas = (palacio / "estudo/linux-logs/notas.md").read_text(encoding="utf-8")
     assert notas.startswith("# Estudo: linux-logs\n\n## ") and notas.endswith(f" [{origem}]\n- journalctl -u\n")
     relatos = (palacio / "projetos/palacio/relatos.md").read_text(encoding="utf-8")
     assert relatos.endswith(f" [{origem}] relato do agente, não é transcrição\n- Conversamos\n")
+    assert [(linha["porta"], linha["acao"], linha["caminho"], linha["resultado"]) for linha in uso()] == [
+        (origem, "gravar", "estudo/linux-logs/notas.md", "aceito"),
+        (origem, "gravar", "projetos/palacio/diario.md", "aceito"),
+        (origem, "gravar", "projetos/palacio/relatos.md", "aceito"),
+        (origem, "gravar", "ideias/ideias.md", "aceito"),
+    ]
 
 
 OUTRO_CLIENTE = "https://outro-cliente.example/callback"
@@ -336,7 +346,7 @@ async def test_leitura_e_anotada_com_a_porta_de_quem_pediu(palacio, tmp_path, gi
     ]
 
 
-async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github, logs):
+async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github, logs, uso):
     login = dataclasses.replace(LOGIN, redirects=(CALLBACK_CLAUDE, OUTRO_CLIENTE))
     antes = (palacio / "projetos/palacio/diario.md").read_bytes()
     async with servidor(palacio, tmp_path / "dados", github, login=login) as rodando:
@@ -355,6 +365,13 @@ async def test_cliente_sem_origem_conhecida_nao_grava(palacio, tmp_path, github,
     assert not (palacio / "ideias/ideias.md").exists()
     assert (palacio / "projetos/palacio/diario.md").read_bytes() == antes
     assert any("origem web não identificada: cliente=registrado hosts=outro-cliente.example" in r for r in logs)
+    linhas = uso()
+    assert [linha["caminho"] for linha in linhas] == [
+        "estudo/linux-logs/notas.md", "projetos/palacio/diario.md", "projetos/palacio/relatos.md", "ideias/ideias.md"
+    ]
+    for linha in linhas:
+        assert (linha["porta"], linha["acao"], linha["resultado"], linha["caracteres"]) == ("desconhecida", "gravar", "recusado", 0)
+        assert "nada foi gravado" in linha["motivo"]
 
 
 async def test_validacao_a_recusa_do_outro_vem_da_lista_e_de_mais_nada(palacio, tmp_path, github):

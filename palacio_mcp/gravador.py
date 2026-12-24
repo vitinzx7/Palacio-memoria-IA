@@ -6,6 +6,8 @@ O arquivo é aberto com O_APPEND, o mesmo modo do 'a' do Python. Com ele o
 sistema operacional manda toda escrita para o fim do arquivo: nem um seek
 para o início consegue sobrescrever entrada antiga.
 
+Toda tentativa deixa uma linha no contador de uso, e sem essa linha nada é escrito.
+
 Uso pelo terminal (/registrar), com o texto pela entrada padrão:
     python -m palacio_mcp.gravador <projeto>
 """
@@ -21,6 +23,7 @@ from typing import Literal, get_args
 
 from . import config, segredos
 from .acervo import NOME_DE_PASTA, AcessoNegado, em_conversas
+from .contador import Contador, FalhaNoContador
 
 NOME_PROJETO = NOME_DE_PASTA
 LIMITE_TEXTO = 4000
@@ -42,6 +45,10 @@ class Destino:
     origens: tuple[str, ...] = ORIGENS  # quem pode gravar aqui
     aviso: str = ""  # vai no fim de todo cabeçalho de entrada, posto pelo gravador
 
+    def relativo(self, nome: str) -> str:
+        """O caminho no acervo, mesmo com nome inválido: o contador anota o que foi pedido."""
+        return f"{self.sala}/{nome}/{self.arquivo}"
+
 
 DIARIO = Destino("projetos", "diario.md", "Diário", "projeto", LIMITE_TEXTO)
 ESTUDO = Destino("estudo", "notas.md", "Estudo", "tema", LIMITE_ESTUDO)
@@ -55,6 +62,7 @@ RELATO = Destino(
 )
 
 # Sala de ideias: arquivo único, sem subpasta por nome.
+IDEIAS = "ideias/ideias.md"
 LIMITE_IDEIA = 2000
 ESTADOS_IDEIA = frozenset({"aberta", "feita", "descartada"})
 
@@ -178,33 +186,35 @@ def _acrescentar(
     e se o arquivo era novo."""
     if origem not in destino.origens:
         raise ValueError(f"origem precisa ser uma de: {', '.join(destino.origens)}")
-    texto = validar_texto(texto, destino.limite)
+    with Contador().operacao(origem, "gravar", destino.relativo(nome)) as op:
+        texto = validar_texto(texto, destino.limite)
 
-    # Confere antes de criar a pasta (para não criar nada fora do lugar) e de
-    # novo depois.
-    caminho = caminho_conferido(raiz, destino, nome)
-    try:
-        caminho.parent.mkdir(exist_ok=True)
-    except OSError:
-        raise AcessoNegado(f"não foi possível criar a pasta do {destino.rotulo}") from None
-    caminho = caminho_conferido(raiz, destino, nome)
+        # Confere antes de criar a pasta (para não criar nada fora do lugar) e de
+        # novo depois.
+        caminho = caminho_conferido(raiz, destino, nome)
+        op.aceitar(texto)  # sem a linha no contador, o acervo não muda
+        try:
+            caminho.parent.mkdir(exist_ok=True)
+        except OSError:
+            raise AcessoNegado(f"não foi possível criar a pasta do {destino.rotulo}") from None
+        caminho = caminho_conferido(raiz, destino, nome)
 
-    cabecalho = f"## {(agora or datetime.now()):%Y-%m-%d %H:%M} [{origem}]"
-    if destino.aviso:
-        cabecalho += f" {destino.aviso}"
-    fd = abrir_para_acrescimo(caminho)
-    try:
-        tamanho = os.fstat(fd).st_size
-        if tamanho == 0:
-            prefixo = f"# {destino.titulo}: {nome}\n\n"
-        elif _termina_com_quebra(caminho, tamanho):
-            prefixo = "\n"
-        else:
-            prefixo = "\n\n"
-        _escrever_tudo(fd, f"{prefixo}{cabecalho}\n{texto}\n".encode("utf-8"))
-    finally:
-        os.close(fd)
-    return cabecalho, tamanho == 0
+        cabecalho = f"## {(agora or datetime.now()):%Y-%m-%d %H:%M} [{origem}]"
+        if destino.aviso:
+            cabecalho += f" {destino.aviso}"
+        fd = abrir_para_acrescimo(caminho)
+        try:
+            tamanho = os.fstat(fd).st_size
+            if tamanho == 0:
+                prefixo = f"# {destino.titulo}: {nome}\n\n"
+            elif _termina_com_quebra(caminho, tamanho):
+                prefixo = "\n"
+            else:
+                prefixo = "\n\n"
+            _escrever_tudo(fd, f"{prefixo}{cabecalho}\n{texto}\n".encode("utf-8"))
+        finally:
+            os.close(fd)
+        return cabecalho, tamanho == 0
 
 
 def acrescentar(
@@ -259,66 +269,69 @@ def acrescentar_ideia(
     if origem not in ORIGENS:
         raise ValueError(f"origem precisa ser uma de: {', '.join(ORIGENS)}")
 
-    # Valida cada campo individualmente.
-    nome = _validar_campo_ideia(nome, "Nome")
-    ideia = _validar_campo_ideia(ideia, "Ideia")
-    por_que = _validar_campo_ideia(por_que, "Por que")
-    tamanho = _validar_campo_ideia(tamanho, "Tamanho")
-    liga_com = _validar_campo_ideia(liga_com, "Liga com")
-    estado = validar_estado_ideia(estado)
+    with Contador().operacao(origem, "gravar", IDEIAS) as op:
+        # Valida cada campo individualmente.
+        nome = _validar_campo_ideia(nome, "Nome")
+        ideia = _validar_campo_ideia(ideia, "Ideia")
+        por_que = _validar_campo_ideia(por_que, "Por que")
+        tamanho = _validar_campo_ideia(tamanho, "Tamanho")
+        liga_com = _validar_campo_ideia(liga_com, "Liga com")
+        estado = validar_estado_ideia(estado)
 
-    # Monta o texto e passa pelo validador (segredos, controle, limite).
-    texto = (
-        f"- Nome: {nome}\n"
-        f"- Ideia: {ideia}\n"
-        f"- Por que: {por_que}\n"
-        f"- Tamanho: {tamanho}\n"
-        f"- Liga com: {liga_com}\n"
-        f"- Estado: {estado}"
-    )
-    texto = validar_texto(texto, LIMITE_IDEIA)
-
-    # Caminho fixo: ideias/ideias.md — sem o nível <nome> do meio.
-    try:
-        raiz_real = raiz.resolve(strict=True)
-        esperado = raiz_real / "ideias" / "ideias.md"
-        real = esperado.resolve()
-    except (OSError, RuntimeError):
-        raise AcessoNegado("caminho inválido") from None
-
-    if not real.is_relative_to(raiz_real):
-        raise AcessoNegado("caminho fora do palácio")
-    if real != esperado:
-        raise AcessoNegado(
-            "ideias/ideias.md precisa ser um arquivo comum, sem link simbólico"
+        # Monta o texto e passa pelo validador (segredos, controle, limite).
+        texto = (
+            f"- Nome: {nome}\n"
+            f"- Ideia: {ideia}\n"
+            f"- Por que: {por_que}\n"
+            f"- Tamanho: {tamanho}\n"
+            f"- Liga com: {liga_com}\n"
+            f"- Estado: {estado}"
         )
+        texto = validar_texto(texto, LIMITE_IDEIA)
 
-    # Cria a pasta ideias/ se não existir, e re-verifica.
-    try:
-        esperado.parent.mkdir(exist_ok=True)
-    except OSError:
-        raise AcessoNegado("não foi possível criar a pasta ideias/") from None
-    try:
-        real = esperado.resolve()
-    except (OSError, RuntimeError):
-        raise AcessoNegado("caminho inválido") from None
-    if not real.is_relative_to(raiz_real) or real != esperado:
-        raise AcessoNegado("caminho fora do palácio")
+        # Caminho fixo: ideias/ideias.md — sem o nível <nome> do meio.
+        try:
+            raiz_real = raiz.resolve(strict=True)
+            esperado = raiz_real / "ideias" / "ideias.md"
+            real = esperado.resolve()
+        except (OSError, RuntimeError):
+            raise AcessoNegado("caminho inválido") from None
 
-    cabecalho = f"## {(agora or datetime.now()):%Y-%m-%d %H:%M} [{origem}]"
-    fd = abrir_para_acrescimo(esperado)
-    try:
-        tam_arquivo = os.fstat(fd).st_size
-        if tam_arquivo == 0:
-            prefixo = "# Ideias\n\n"
-        elif _termina_com_quebra(esperado, tam_arquivo):
-            prefixo = "\n"
-        else:
-            prefixo = "\n\n"
-        _escrever_tudo(fd, f"{prefixo}{cabecalho}\n{texto}\n".encode("utf-8"))
-    finally:
-        os.close(fd)
-    return cabecalho, tam_arquivo == 0
+        if not real.is_relative_to(raiz_real):
+            raise AcessoNegado("caminho fora do palácio")
+        if real != esperado:
+            raise AcessoNegado(
+                "ideias/ideias.md precisa ser um arquivo comum, sem link simbólico"
+            )
+
+        op.aceitar(texto)  # sem a linha no contador, o acervo não muda
+
+        # Cria a pasta ideias/ se não existir, e re-verifica.
+        try:
+            esperado.parent.mkdir(exist_ok=True)
+        except OSError:
+            raise AcessoNegado("não foi possível criar a pasta ideias/") from None
+        try:
+            real = esperado.resolve()
+        except (OSError, RuntimeError):
+            raise AcessoNegado("caminho inválido") from None
+        if not real.is_relative_to(raiz_real) or real != esperado:
+            raise AcessoNegado("caminho fora do palácio")
+
+        cabecalho = f"## {(agora or datetime.now()):%Y-%m-%d %H:%M} [{origem}]"
+        fd = abrir_para_acrescimo(esperado)
+        try:
+            tam_arquivo = os.fstat(fd).st_size
+            if tam_arquivo == 0:
+                prefixo = "# Ideias\n\n"
+            elif _termina_com_quebra(esperado, tam_arquivo):
+                prefixo = "\n"
+            else:
+                prefixo = "\n\n"
+            _escrever_tudo(fd, f"{prefixo}{cabecalho}\n{texto}\n".encode("utf-8"))
+        finally:
+            os.close(fd)
+        return cabecalho, tam_arquivo == 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -332,6 +345,9 @@ def main(argv: list[str] | None = None) -> int:
         cabecalho = acrescentar(raiz, projeto, sys.stdin.read(), "terminal")
     except (AcessoNegado, ValueError) as erro:
         print(f"recusado: {erro}", file=sys.stderr)
+        return 1
+    except FalhaNoContador as falha:
+        print(f"recusado: o contador de uso falhou e nada foi gravado. {falha.detalhe}", file=sys.stderr)
         return 1
     print(f"gravado no fim de projetos/{projeto}/diario.md: {cabecalho}")
     return 0

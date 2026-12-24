@@ -181,6 +181,60 @@ async def test_sem_contador_nada_e_entregue(logs, cliente, dados, ferramenta, ar
     assert [registro for registro in logs if f"{dados} precisa ser" in registro and "chmod 700" in registro]
 
 
+# Cada uma num lugar que ainda não existe: gravar criaria também a pasta.
+GRAVACOES = [
+    ("adicionar_ao_diario", {"projeto": "novo", "texto": "- Decidi: coração"}, "projetos/novo/diario.md"),
+    ("adicionar_relato", {"projeto": "novo", "texto": "- Falamos de ação"}, "projetos/novo/relatos.md"),
+    ("adicionar_ao_estudo", {"tema": "novo", "texto": "- permissão"}, "estudo/novo/notas.md"),
+    (
+        "adicionar_ideia",
+        {"nome": "novo", "ideia": "ação", "por_que": "y", "tamanho": "z", "liga_com": "w", "estado": "aberta"},
+        "ideias/ideias.md",
+    ),
+]
+
+
+@pytest.mark.parametrize(("ferramenta", "argumentos", "caminho"), GRAVACOES, ids=[g[0] for g in GRAVACOES])
+async def test_gravacao_anota_o_destino_e_o_tamanho_da_entrada(cliente, palacio, uso, ferramenta, argumentos, caminho):
+    await cliente.call_tool(ferramenta, argumentos)
+    # Título, linha em branco, cabeçalho e, daí em diante, a entrada, que é o que conta.
+    entrada = (palacio / caminho).read_text(encoding="utf-8").split("\n", 3)[3].removesuffix("\n")
+    [linha] = uso()
+    assert {campo: linha[campo] for campo in linha if campo not in ("id", "quando")} == {
+        "porta": "claude-web", "acao": "gravar", "caminho": caminho,
+        "caracteres": len(entrada), "resultado": "aceito", "motivo": None,
+    }
+
+
+@pytest.mark.parametrize(("ferramenta", "argumentos", "caminho"), GRAVACOES, ids=[g[0] for g in GRAVACOES])
+async def test_sem_contador_nada_e_gravado(cliente, palacio, dados, ferramenta, argumentos, caminho):
+    dados.mkdir()
+    dados.chmod(0o755)
+    antes = sorted(palacio.rglob("*"))
+    with pytest.raises(ToolError) as erro:
+        await cliente.call_tool(ferramenta, argumentos)
+    assert str(erro.value) == str(FalhaNoContador("detalhe"))
+    assert sorted(palacio.rglob("*")) == antes  # nem o arquivo, nem a pasta dele
+
+
+# Um valor qualquer de cada tipo: a guarda abaixo só precisa que a ferramenta rode.
+QUALQUER = {"string": "x", "integer": 1, "number": 1, "boolean": True}
+
+
+async def test_toda_ferramenta_passa_pelo_contador(cliente, uso):
+    """Vale para as que ainda vão existir: a que esquecer o contador falha aqui."""
+    for ferramenta in await cliente.list_tools():
+        esquema = ferramenta.input_schema
+        argumentos = {nome: QUALQUER[esquema["properties"][nome]["type"]] for nome in esquema.get("required", [])}
+        antes = len(uso())
+        try:
+            await cliente.call_tool(ferramenta.name, argumentos)
+        except ToolError:
+            pass  # recusada também precisa deixar linha
+        acao = "ler" if ferramenta.annotations.read_only_hint else "gravar"
+        assert [linha["acao"] for linha in uso()[antes:]] == [acao], f"{ferramenta.name} não passou pelo contador"
+
+
 async def test_adicionar_ao_diario_grava_com_origem_claude_web(cliente, palacio):
     resultado = await cliente.call_tool(
         "adicionar_ao_diario", {"projeto": "palacio", "texto": "- Mudei: pelo claude.ai"}

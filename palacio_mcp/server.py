@@ -78,6 +78,8 @@ DESCRICAO_ADICIONAR_IDEIA = (
 # Host do cliente OAuth -> origem gravada. São os hosts dos dois redirects de
 # PALACIO_REDIRECTS; o login só termina num deles.
 ORIGEM_POR_HOST = {"claude.ai": "claude-web", "chatgpt.com": "gpt"}
+# As recusas com mensagem feita para o cliente; qualquer outro erro chega a ele sem detalhe.
+RECUSAS = (acervo.AcessoNegado, FalhaNoContador)
 logger = logging.getLogger("palacio_mcp.gravacao")
 SO_LEITURA = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 SO_ACRESCIMO = ToolAnnotations(
@@ -229,12 +231,14 @@ async def identificar_cliente(autenticacao: AuthProvider | None) -> gravador.Ori
     return None
 
 
-async def origem_web(autenticacao: AuthProvider | None) -> gravador.Origem:
+async def origem_web(autenticacao: AuthProvider | None, destino: str) -> gravador.Origem:
     """Qual cliente web está gravando. Sem como dizer quem é, nada é gravado:
     entrada sem dono certo estragaria o registro de quem escreveu o quê."""
     origem = await identificar_cliente(autenticacao)
     if origem is None:
-        raise acervo.AcessoNegado("não deu para saber se quem grava é o claude.ai ou o ChatGPT; nada foi gravado")
+        # A recusa é aqui, antes do gravador, então ele não teria como anotar.
+        with Contador().operacao("desconhecida", "gravar", destino):
+            raise acervo.AcessoNegado("não deu para saber se quem grava é o claude.ai ou o ChatGPT; nada foi gravado")
     return origem
 
 
@@ -276,7 +280,7 @@ def criar_servidor(
         try:
             # Em outra thread, para o disco não parar os outros pedidos.
             return await asyncio.to_thread(ler)
-        except (acervo.AcessoNegado, FalhaNoContador) as erro:
+        except RECUSAS as erro:
             raise ToolError(str(erro)) from None
 
     # output_schema=None: devolve o texto uma vez só, sem a cópia {"result": ...}.
@@ -305,9 +309,9 @@ def criar_servidor(
         ],
     ) -> str:
         try:
-            origem = await origem_web(autenticacao)
+            origem = await origem_web(autenticacao, gravador.DIARIO.relativo(projeto))
             cabecalho = gravador.acrescentar(raiz, projeto, texto, origem)
-        except acervo.AcessoNegado as erro:
+        except RECUSAS as erro:
             raise ToolError(str(erro)) from None
         logger.info("gravado projetos/%s/diario.md origem=%s", projeto, origem)
         return f"Entrada gravada no fim de projetos/{projeto}/diario.md: {cabecalho}"
@@ -324,9 +328,9 @@ def criar_servidor(
         ],
     ) -> str:
         try:
-            origem = await origem_web(autenticacao)
+            origem = await origem_web(autenticacao, gravador.RELATO.relativo(projeto))
             cabecalho, novo = gravador.acrescentar_relato(raiz, projeto, texto, origem)
-        except acervo.AcessoNegado as erro:
+        except RECUSAS as erro:
             raise ToolError(str(erro)) from None
         logger.info("gravado projetos/%s/relatos.md origem=%s novo=%s", projeto, origem, novo)
         criado = " (arquivo novo)" if novo else ""
@@ -344,9 +348,9 @@ def criar_servidor(
         ],
     ) -> str:
         try:
-            origem = await origem_web(autenticacao)
+            origem = await origem_web(autenticacao, gravador.ESTUDO.relativo(tema))
             cabecalho, novo = gravador.acrescentar_ao_estudo(raiz, tema, texto, origem)
-        except acervo.AcessoNegado as erro:
+        except RECUSAS as erro:
             raise ToolError(str(erro)) from None
         logger.info("gravado estudo/%s/notas.md origem=%s novo=%s", tema, origem, novo)
         criada = " (tema novo: pasta criada)" if novo else ""
@@ -380,11 +384,11 @@ def criar_servidor(
         ],
     ) -> str:
         try:
-            origem = await origem_web(autenticacao)
+            origem = await origem_web(autenticacao, gravador.IDEIAS)
             cabecalho, novo = gravador.acrescentar_ideia(
                 raiz, nome, ideia, por_que, tamanho, liga_com, estado, origem
             )
-        except acervo.AcessoNegado as erro:
+        except RECUSAS as erro:
             raise ToolError(str(erro)) from None
         logger.info("gravado ideias/ideias.md origem=%s novo=%s", origem, novo)
         criado = " (arquivo novo)" if novo else ""

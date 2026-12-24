@@ -19,7 +19,7 @@ def interativo(monkeypatch):
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
 
 
-def test_importa_so_apos_confirmar_e_nao_modifica_nota(repo, palacio, interativo, monkeypatch, capsys):
+def test_importa_so_apos_confirmar_e_nao_modifica_nota(repo, palacio, interativo, monkeypatch, capsys, uso):
     diario = palacio / "projetos/palacio/diario.md"
     antes = diario.read_bytes()
     nota = repo / ".palacio/entrada.md"
@@ -41,6 +41,9 @@ def test_importa_so_apos_confirmar_e_nao_modifica_nota(repo, palacio, interativo
     assert "outro texto" not in depois.decode()
     # A alteração da nota neste teste veio apenas do callback, não do importador.
     assert nota.read_text() == "- Mudei: outro texto" and original != nota.read_bytes()
+    [linha] = uso()
+    assert (linha["porta"], linha["acao"], linha["caminho"]) == ("codex-web", "gravar", "projetos/palacio/diario.md")
+    assert linha["caracteres"] == len("- Mudei: implementação testada")
 
 
 @pytest.mark.parametrize("texto", ["- Mudei: " + "ghp_" + "A1b2" * 10, "- Mudei: " + "plc_" + "A" * 43, "- Mudei: \x1b[31m", "## 2020-01-01 [terminal]", "   # forjado [codex]", "x" * 4001])
@@ -59,7 +62,7 @@ def test_valida_antes_de_mostrar_ou_confirmar(repo, palacio, texto, interativo, 
 
 
 @pytest.mark.parametrize("confirmacao", ["nao", "", "eof"])
-def test_cancelar_ou_eof_nao_grava(repo, palacio, interativo, monkeypatch, confirmacao):
+def test_cancelar_ou_eof_nao_grava(repo, palacio, interativo, monkeypatch, confirmacao, uso):
     antes = (palacio / "projetos/palacio/diario.md").read_bytes()
 
     def responder(*args):
@@ -70,6 +73,7 @@ def test_cancelar_ou_eof_nao_grava(repo, palacio, interativo, monkeypatch, confi
     monkeypatch.setattr("builtins.input", responder)
     assert not importador.importar(repo, palacio, "palacio")
     assert (palacio / "projetos/palacio/diario.md").read_bytes() == antes
+    assert uso() == []
 
 
 def test_sem_terminal_ou_destino_invalido_recusa(repo, palacio, monkeypatch):
@@ -108,6 +112,19 @@ def test_cli_valida_nota_antes_de_exibir_segredo(repo, palacio, monkeypatch, cap
     saida = capsys.readouterr()
     assert saida.out == "" and segredo not in saida.err
     assert "parece conter segredo" in saida.err
+
+
+def test_cli_diz_o_conserto_quando_o_contador_falha(repo, palacio, interativo, dados, monkeypatch, capsys):
+    dados.mkdir()
+    dados.chmod(0o755)
+    antes = (palacio / "projetos/palacio/diario.md").read_bytes()
+    monkeypatch.setenv("PALACIO_DIR", str(palacio))
+    monkeypatch.setattr("builtins.input", lambda pergunta: "sim")
+    assert importador.main([str(repo), "--projeto", "palacio"]) == 1
+    saida = capsys.readouterr()
+    assert "acrescentada" not in saida.out
+    assert "recusado: o contador de uso falhou e nada foi gravado" in saida.err and "chmod 700" in saida.err
+    assert (palacio / "projetos/palacio/diario.md").read_bytes() == antes
 
 
 def test_origem_nao_aceita_valor_arbitrario(palacio):

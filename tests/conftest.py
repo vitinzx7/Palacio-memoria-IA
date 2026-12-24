@@ -21,8 +21,9 @@ def dados_do_projeto_intocado():
 
 @pytest.fixture(autouse=True)
 def dados(tmp_path_factory, monkeypatch):
-    """O .dados deste teste. Fica fora do tmp_path, porque vários testes conferem
-    que uma recusa não muda nada lá, e no contador toda recusa vira uma linha."""
+    """O .dados deste teste, numa pasta de projeto vazia. Fica fora do tmp_path, porque
+    vários testes conferem que uma recusa não muda nada lá, e no contador toda recusa
+    vira uma linha."""
     pasta = tmp_path_factory.mktemp("dados") / ".dados"
     monkeypatch.setattr(config, "PASTA_DADOS", pasta)
     return pasta
