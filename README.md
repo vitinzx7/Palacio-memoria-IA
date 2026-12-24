@@ -6,8 +6,8 @@ Servidor MCP do Palácio de Memória. É a porta do navegador: o claude.ai lê o
 acervo (`~/palacio`) por aqui. A porta do terminal não usa este servidor; o
 Claude Code lê os arquivos direto.
 
-Estado: lê o acervo, só acrescenta no diário e exige login com GitHub de um
-único usuário. Exposto pelo Tailscale Funnel em
+Estado: lê o acervo, só acrescenta no diário, anota cada leitura e gravação e
+exige login com GitHub de um único usuário. Exposto pelo Tailscale Funnel em
 `https://meu-pc.<tailnet>.ts.net`.
 
 ## Estrutura
@@ -17,14 +17,20 @@ palacio_mcp/
   config.py        .env e variáveis de ambiente; host fixo em 127.0.0.1
   autenticacao.py  login com GitHub e lista de permitidos
   acervo.py        leitura do acervo e as travas de caminho
+  arquivos.py      abertura de arquivo sem seguir link
   segredos.py      filtro de segredos por regex
+  contador.py      anota cada leitura e gravação em .dados/uso.jsonl
   gravador.py      acréscimo no diário (usado pelo servidor e pelo /registrar)
+  importador.py    põe no diário a nota que o Codex deixou no repositório
+  porta_codex.py   rotas só de leitura para o Codex
+  tokens.py        cadastro dos tokens dessas rotas
   server.py        servidor FastMCP com as ferramentas
-tests/             pytest (acervo falso e GitHub falso, nunca o ~/palacio nem a rede)
+scripts/           cliente que o Codex usa para ler pelas rotas
+tests/             pytest (acervo falso e GitHub falso, nunca o ~/palacio, a .dados nem a rede)
 .github/workflows/ CI: roda os testes no GitHub em cada PR e em cada push na main
 .env.example       modelo do .env
 deploy/            proposta de serviço systemd (não instalada)
-.dados/            criada pelo servidor: registros e tokens do OAuth, cifrados (no .gitignore)
+.dados/            criada pelo servidor: login (cifrado), hash dos tokens do Codex e contador de uso (no .gitignore)
 logs/              log do servidor quando sobe com nohup (no .gitignore)
 ```
 
@@ -92,8 +98,9 @@ chmod 600 .env
 
 Variável de ambiente vale por cima do `.env`. Sem as quatro obrigatórias o
 servidor não sobe (`configuração inválida: faltam no .env: ...`): não existe
-modo sem login. O host não é configurável: o servidor escuta só em
-`127.0.0.1`.
+modo sem login. Ele também não sobe se o contador de uso não abrir (ver
+[Quando ele trava](#quando-ele-trava)). O host não é configurável: o servidor
+escuta só em `127.0.0.1`.
 
 ## Subir tudo
 
@@ -192,6 +199,7 @@ Para instalar:
 ```bash
 cd ~/palacio-mcp
 mkdir -p .dados ~/palacio/ideias    # o ReadWritePaths exige que as pastas existam
+chmod 700 .dados                    # só para você; sem isto, o servidor não sobe
 kill $(ss -ltnpH 'sport = :8765' | grep -o 'pid=[0-9]*' | cut -d= -f2)   # para o servidor do nohup
 sudo cp deploy/palacio-mcp.service /etc/systemd/system/
 sudo systemctl daemon-reload
@@ -325,7 +333,8 @@ A origem das quatro sai do cliente OAuth dono do token: `claude.ai` grava
 documento, não no `redirect_uris` do cliente); um cliente por DCR é
 reconhecido pelos redirects que registrou. Sem como dizer quem é, nada é
 gravado. É registro, não permissão. O log do serviço mostra cada gravação
-(`gravado estudo/<tema>/notas.md origem=gpt`), sem o texto.
+(`gravado estudo/<tema>/notas.md origem=gpt`), sem o texto. O
+[contador de uso](#contador-de-uso) guarda também as leituras e as recusas.
 
 As outras origens: `[terminal]` (Claude Code, pelo `/registrar`) e
 `[codex-web]` (nota do Codex importada com `palacio_mcp.importador`).
@@ -367,6 +376,82 @@ FIM_DA_ENTRADA
 Ele responde `gravado no fim de ...` (saída 0) ou `recusado: <motivo>`
 (saída 1), sem repetir o segredo.
 
+## Contador de uso
+
+Toda leitura pelo servidor e toda gravação deixam uma linha em
+`.dados/uso.jsonl`: qual IA, qual arquivo e quantos caracteres. Serve para ver
+o que mais ocupa contexto e para saber quem leu, gravou ou tentou o quê.
+
+```json
+{"id": "9f3c1a2b7d04", "quando": "2026-12-24T19:40:12-03:00", "porta": "claude-web", "acao": "ler", "caminho": "projetos/exemplo/contexto.md", "caracteres": 4886, "resultado": "aceito", "motivo": null}
+```
+
+| Campo | O que é |
+| --- | --- |
+| `id` | aleatório. Se a gravação falhar depois de anotada, entra outra linha com o mesmo `id`, e vale a última |
+| `quando` | data, hora e fuso |
+| `porta` | `claude-web`, `gpt`, `codex-web` (rotas do Codex e nota importada) ou `terminal` (`/registrar`). `desconhecida` é quem fez login, mas o servidor não reconheceu qual IA é: lê, mas não grava |
+| `acao` | `ler` ou `gravar` |
+| `caminho` | o arquivo pedido, mesmo se recusado, com até 1024 caracteres. No índice do Codex, ou se ele não pedir um arquivo, o nome da rota |
+| `caracteres` | tamanho do texto entregue ou gravado, em caracteres e não em bytes. 0 se nada passou |
+| `resultado` | `aceito`, `recusado` (uma regra barrou) ou `falhou` (erro inesperado) |
+| `motivo` | por que não passou; `null` quando aceito |
+
+Para ver as últimas linhas:
+
+```bash
+tail -n 20 .dados/uso.jsonl
+tail -n 20 .dados/uso.jsonl | jq -ac '[.quando, .porta, .acao, .caminho, .caracteres, .resultado]'   # só o principal
+```
+
+O caminho vem de fora, então o arquivo é só ASCII: um caractere de controle
+aparece escrito (`\u001b`) e não age no terminal. Com o `jq`, mantenha o `-a`:
+sem ele, alguns desses caracteres voltam a agir.
+
+### O que ele nunca guarda
+
+O texto lido ou gravado, o token do Codex ou o nome dele, o IP e a conta do
+GitHub. Se o caminho parecer ter um segredo, entra um aviso no lugar. De um
+erro inesperado entra só o tipo, porque a mensagem poderia citar texto ou
+caminho.
+
+### O que ele não vê
+
+- **Leitura pelo terminal.** O Claude Code lê `~/palacio` direto do disco, sem
+  passar pelo servidor. De `terminal` só há gravação, e isso não quer dizer
+  que ele não leu nada.
+- **Quem não passou da entrada.** Pedido sem login ou com token inválido,
+  conta fora da lista de permitidos e Codex acima do limite por hora (`429`)
+  ficam só no log do sistema. Se entrassem aqui, um estranho encheria o disco
+  e travaria o palácio.
+- **O que para antes da ferramenta ou do gravador.** Argumento faltando, nota
+  do Codex recusada na conferência ou importação cancelada.
+
+### Quando ele trava
+
+Sem a linha, nada é entregue nem gravado. Se a operação passasse mesmo assim,
+bastaria encher o disco para ler sem deixar rastro.
+
+A IA recebe um aviso de que o contador falhou, o Codex recebe `503`, e o
+`/registrar` mostra o motivo no terminal. Se o problema já existir na subida, o
+servidor não sobe. O motivo fica no log:
+
+```bash
+journalctl -u palacio-mcp -n 5 --grep 'contador de uso'   # com o systemd
+grep 'contador de uso' logs/servidor.log | tail -n 5      # com o nohup
+```
+
+| No log | Conserto |
+| --- | --- |
+| `com permissão 700` ou `com permissão 600` | o `chmod` que vem na própria mensagem |
+| `No space left on device` | liberar espaço no disco. O `uso.jsonl` só cresce, sem limpeza automática: se for ele o culpado, mova para outro disco, e o contador cria um novo |
+| `Read-only file system` | a pasta `.dados` ficou fora do `ReadWritePaths` do serviço |
+| `sem links`, `symbolic links` ou `Not a directory` | o `uso.jsonl` ou a `.dados` virou link: veja para onde aponta antes de apagar |
+
+Depois do conserto não precisa reiniciar: o contador abre o arquivo a cada
+operação. Se o servidor não tinha subido, o systemd tenta de novo a cada 5 s;
+com o `nohup`, suba outra vez.
+
 ## Testar
 
 Automático (inclui o login de ponta a ponta com um GitHub falso):
@@ -398,6 +483,11 @@ GitHub): `GET /codex/indice` lista os arquivos que o token pode ler, e
 `GET /codex/arquivo?caminho=<arquivo>` devolve um deles. Fora do escopo do
 token a resposta é 403; sem token, 401; qualquer método que não seja GET/HEAD,
 405. O token de leitura não abre o `/mcp`.
+
+O `503` é problema no servidor, e não no pedido. Se foi o contador de uso, o
+log diz (ver [Quando ele trava](#quando-ele-trava)). Se não diz, é o cadastro
+de tokens, e o `tokens listar` abaixo também recusa: confira se a pasta
+`.dados` está em 700 e o `tokens.json` em 600.
 
 Tokens (o cadastro guarda só o hash, em `.dados/tokens.json`):
 
