@@ -1,9 +1,43 @@
+import json
 import logging
 
 import pytest
 from fastmcp import Client
 
+from palacio_mcp import config
 from palacio_mcp.server import criar_servidor
+
+
+@pytest.fixture(scope="session", autouse=True)
+def dados_do_projeto_intocado():
+    """Nenhum teste escreve no .dados do projeto, onde fica o registro de verdade.
+    Onde ele não existe (o CI, um clone novo), quem escapar da troca abaixo cria
+    a pasta e aparece aqui, mesmo que tenha rodado em outro processo."""
+    pasta = config.PASTA_DADOS
+    existia = pasta.exists()
+    yield
+    assert existia or not pasta.exists(), "algum teste escreveu no .dados do projeto"
+
+
+@pytest.fixture(autouse=True)
+def dados(tmp_path_factory, monkeypatch):
+    """O .dados deste teste, numa pasta de projeto vazia. Fica fora do tmp_path, porque
+    vários testes conferem que uma recusa não muda nada lá, e no contador toda recusa
+    vira uma linha."""
+    pasta = tmp_path_factory.mktemp("dados") / ".dados"
+    monkeypatch.setattr(config, "PASTA_DADOS", pasta)
+    return pasta
+
+
+@pytest.fixture
+def uso(dados):
+    """As linhas que o contador gravou neste teste."""
+
+    def ler() -> list[dict]:
+        arquivo = dados / "uso.jsonl"
+        return [json.loads(linha) for linha in arquivo.read_text().splitlines()] if arquivo.exists() else []
+
+    return ler
 
 
 @pytest.fixture

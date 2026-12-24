@@ -1,6 +1,7 @@
 import fcntl
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -10,6 +11,7 @@ import pytest
 
 from palacio_mcp import gravador
 from palacio_mcp.acervo import AcessoNegado
+from palacio_mcp.contador import CAMINHO_OMITIDO
 
 AGORA = datetime(2026, 10, 23, 21, 0)
 RAIZ_DO_PROJETO = Path(__file__).resolve().parent.parent
@@ -178,34 +180,93 @@ def test_sem_modo_de_acrescimo_a_mesma_tentativa_sobrescreve(tmp_path):
     assert arquivo.read_bytes() == b"SOBRESCRITOiga\n"
 
 
-def gravar_pelo_terminal(palacio, projeto, texto):
-    """Roda o gravador do jeito que a skill /registrar roda."""
+def gravar_pelo_terminal(palacio, dados, projeto, texto):
+    """Roda o gravador do jeito que a skill /registrar roda, mas numa cópia do pacote:
+    o .dados fica ao lado dele, e o do projeto guarda o registro de verdade."""
+    copia = dados.parent
+    shutil.copytree(RAIZ_DO_PROJETO / "palacio_mcp", copia / "palacio_mcp")
     return subprocess.run(
         [sys.executable, "-m", "palacio_mcp.gravador", projeto],
         input=texto,
         capture_output=True,
         text=True,
-        cwd=RAIZ_DO_PROJETO,
+        cwd=copia,
         env={**os.environ, "PALACIO_DIR": str(palacio)},
     )
 
 
-def test_linha_de_comando_grava_com_origem_terminal(palacio):
-    resultado = gravar_pelo_terminal(palacio, "palacio", "- Mudei: pela linha de comando\n")
+def test_linha_de_comando_grava_com_origem_terminal(palacio, dados, uso):
+    resultado = gravar_pelo_terminal(palacio, dados, "palacio", "- Mudei: pela linha de comando\n")
     assert resultado.returncode == 0, resultado.stderr
     assert "gravado no fim de projetos/palacio/diario.md: ## " in resultado.stdout
     texto = (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8")
     assert texto.startswith("# Diário: palacio\n\n## ")
     assert texto.endswith(" [terminal]\n- Mudei: pela linha de comando\n")
+    [linha] = uso()
+    assert (linha["porta"], linha["acao"], linha["caminho"]) == ("terminal", "gravar", "projetos/palacio/diario.md")
+    assert linha["caracteres"] == len("- Mudei: pela linha de comando")
 
 
-def test_linha_de_comando_recusa_token_sem_repetir(palacio, tmp_path):
+def test_linha_de_comando_recusa_token_sem_repetir(palacio, tmp_path, dados, uso):
     antes = foto(tmp_path)
-    resultado = gravar_pelo_terminal(palacio, "palacio", f"- Decidi: {TOKEN_FALSO}\n")
+    resultado = gravar_pelo_terminal(palacio, dados, "palacio", f"- Decidi: {TOKEN_FALSO}\n")
     assert resultado.returncode == 1
     assert "recusado: texto recusado inteiro" in resultado.stderr
     assert TOKEN_FALSO not in resultado.stderr + resultado.stdout
     assert foto(tmp_path) == antes
+    [linha] = uso()
+    assert (linha["porta"], linha["resultado"], linha["caracteres"]) == ("terminal", "recusado", 0)
+    assert "token do GitHub (linha 1)" in linha["motivo"]
+    assert "A1b2C3d4" not in (dados / "uso.jsonl").read_text()
+
+
+def test_linha_de_comando_diz_o_conserto_quando_o_contador_falha(palacio, tmp_path, dados):
+    dados.mkdir()
+    dados.chmod(0o755)
+    antes = foto(tmp_path)
+    resultado = gravar_pelo_terminal(palacio, dados, "palacio", "- Mudei: x\n")
+    assert resultado.returncode == 1
+    assert "recusado: o contador de uso falhou e nada foi gravado" in resultado.stderr
+    assert f"chmod 700 {shlex.quote(str(dados))}" in resultado.stderr
+    assert foto(tmp_path) == antes
+
+
+def test_recusa_anota_o_destino_pedido_mesmo_com_nome_invalido(palacio, uso):
+    for projeto in ("../eu", TOKEN_FALSO):
+        with pytest.raises(AcessoNegado, match="nome de projeto inválido"):
+            acrescentar(palacio, projeto, "- Mudei: x")
+    invalido, segredo = uso()
+    assert invalido["caminho"] == "projetos/../eu/diario.md"
+    assert segredo["caminho"] == CAMINHO_OMITIDO
+    for linha in (invalido, segredo):
+        assert linha["resultado"] == "recusado" and "nome de projeto inválido" in linha["motivo"]
+
+
+def test_escrita_que_falha_deixa_duas_linhas_com_o_mesmo_id(palacio, uso, monkeypatch):
+    def disco_cheio(fd, dados):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(gravador, "_escrever_tudo", disco_cheio)
+    for gravar in (lambda: acrescentar(palacio, "palacio", "- Mudei: x"), lambda: idear(palacio)):
+        antes = len(uso())
+        with pytest.raises(OSError, match="No space left"):
+            gravar()
+        aceita, falha = uso()[antes:]
+        assert aceita["id"] == falha["id"]
+        assert (aceita["resultado"], falha["resultado"], falha["motivo"]) == ("aceito", "falhou", "OSError")
+
+
+def test_recusa_que_so_aparece_ao_abrir_o_arquivo_fecha_a_linha_como_falha(palacio, uso):
+    # O link físico só é visto com o arquivo aberto, e abrir já pode criar: por isso
+    # a linha vem antes, e a recusa entra como a segunda.
+    (palacio / "projetos/duro").mkdir()
+    os.link(palacio / "padroes/regras.md", palacio / "projetos/duro/diario.md")
+    with pytest.raises(AcessoNegado, match="sem link"):
+        acrescentar(palacio, "duro", "- Mudei: x")
+    aceita, falha = uso()
+    assert aceita["id"] == falha["id"]
+    assert (falha["resultado"], falha["caracteres"]) == ("falhou", 0)
+    assert falha["motivo"] == "diario.md precisa ser um arquivo comum, sem link"
 
 
 def estudar(palacio, tema, texto, origem="gpt"):

@@ -1,6 +1,8 @@
+import asyncio
 import json
 import logging
 import os
+import threading
 
 import httpx2
 import pytest
@@ -9,7 +11,8 @@ from fastmcp.utilities.tests import asgi_server
 from palacio_mcp import acervo
 from palacio_mcp.autenticacao import provedor_github
 from palacio_mcp.config import Login
-from palacio_mcp.porta_codex import Limites
+from palacio_mcp.contador import FalhaNoContador
+from palacio_mcp.porta_codex import ROTAS_CODEX, Limites
 from palacio_mcp.server import criar_servidor, opcoes_http
 from palacio_mcp.tokens import Cadastro, MAX_TOKENS, resumo
 
@@ -177,6 +180,141 @@ async def test_logs_nao_expoem_token_hash_query_ou_corpo(palacio, porta, caplog)
     assert "token=palacio" in registros and "status=200" in registros
     for segredo in (token, resumo(token), "diario.md", "# Diário"):
         assert segredo not in registros
+
+
+async def test_com_token_toda_resposta_deixa_uma_linha(palacio, porta, uso):
+    """O Codex recebe a resposta curta de sempre; o motivo detalhado fica no contador."""
+    cadastro, _ = porta
+    diario, grande, apagado = (f"projetos/palacio/{nome}.md" for nome in ("diario", "grande", "apagado"))
+    for caminho in (grande, apagado):
+        (palacio / caminho).write_text("x")
+    token = cadastro.criar("outro", [diario, grande, apagado], palacio)
+    (palacio / grande).write_bytes(b"x" * (acervo.LIMITE_LEITURA + 1))
+    (palacio / apagado).unlink()
+    texto, indice = "# Diário: palacio\n", f"# Arquivos autorizados\n- {diario}\n"
+    arquivo = "/codex/arquivo"
+    casos = [
+        # método, rota, parâmetros, status, corpo, caminho anotado, caracteres, motivo
+        ("GET", "/codex/indice", [], 200, indice, "/codex/indice", len(indice), None),
+        ("HEAD", "/codex/indice", [], 200, "", "/codex/indice", 0, None),
+        ("GET", arquivo, [("caminho", diario)], 200, texto, diario, len(texto), None),
+        ("HEAD", arquivo, [("caminho", diario)], 200, "", diario, 0, None),
+        ("GET", arquivo, [("caminho", "eu/mestre.md")], 403, "acesso negado", "eu/mestre.md", 0, "fora do escopo"),
+        ("GET", arquivo, [("caminho", "../eu/mestre.md")], 403, "acesso negado", "../eu/mestre.md", 0, "caminho não permitido"),
+        ("HEAD", arquivo, [("caminho", "eu/mestre.md")], 403, "", "eu/mestre.md", 0, "fora do escopo"),
+        ("GET", arquivo, [], 400, "parâmetro inválido", arquivo, 0, "parâmetro inválido"),
+        ("GET", arquivo, [("caminho", diario), ("caminho", "INDEX.md")], 400, "parâmetro inválido", arquivo, 0, "parâmetro inválido"),
+        ("GET", arquivo, [("caminho", grande)], 413, "arquivo acima do limite", grande, 0, "arquivo acima do limite"),
+        ("GET", arquivo, [("caminho", apagado)], 404, "arquivo indisponível", apagado, 0, "arquivo não encontrado no palácio"),
+    ]
+    async with asgi_server(criar_servidor(palacio, pasta_tokens=cadastro.pasta)) as rodando:
+        async with rodando.http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+            for n, (metodo, rota, parametros, status, corpo, caminho, caracteres, motivo) in enumerate(casos, 1):
+                r = await http.request(metodo, rota, params=parametros)
+                assert (r.status_code, r.text) == (status, corpo)
+                linhas = uso()
+                assert len(linhas) == n
+                assert {campo: linhas[-1][campo] for campo in linhas[-1] if campo not in ("id", "quando")} == {
+                    "porta": "codex-web", "acao": "ler", "caminho": caminho, "caracteres": caracteres,
+                    "resultado": "recusado" if motivo else "aceito", "motivo": motivo,
+                }
+
+
+@pytest.mark.parametrize("rota", sorted(ROTAS_CODEX))
+async def test_toda_rota_passa_pelo_contador(palacio, porta, uso, rota):
+    """Vale para as que ainda vão existir: a que esquecer o contador falha aqui."""
+    cadastro, token = porta
+    async with asgi_server(criar_servidor(palacio, pasta_tokens=cadastro.pasta)) as rodando:
+        async with rodando.http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+            await http.get(rota)
+    assert [linha["porta"] for linha in uso()] == ["codex-web"]
+
+
+async def test_sem_token_valido_ou_alem_do_limite_nao_ha_linha(palacio, porta, uso):
+    cadastro, token = porta
+    valido = {"Authorization": f"Bearer {token}"}
+    mcp = criar_servidor(palacio, pasta_tokens=cadastro.pasta, limites_codex=Limites(validos=1))
+    async with asgi_server(mcp) as rodando:
+        async with rodando.http_client() as http:
+            for cabecalhos in ({}, {"Authorization": "Bearer inventado"}, {"Authorization": "Bearer plc_" + "A" * 43}):
+                assert (await http.get("/codex/indice", headers=cabecalhos)).status_code == 401
+            assert (await http.post("/codex/indice", headers=valido)).status_code == 405
+            assert uso() == []
+            assert (await http.get("/codex/indice", headers=valido)).status_code == 200
+            assert len(uso()) == 1
+            for rota in ROTAS_CODEX:
+                assert (await http.get(rota, headers=valido)).status_code == 429
+            cadastro.revogar("palacio")
+            assert (await http.get("/codex/indice", headers=valido)).status_code == 401
+            (cadastro.pasta / "tokens.json").write_text("{")
+            assert (await http.get("/codex/indice", headers=valido)).status_code == 503
+    assert len(uso()) == 1
+
+
+@pytest.mark.parametrize("metodo", ["GET", "HEAD"])
+async def test_sem_contador_a_resposta_e_503_sem_texto(palacio, porta, dados, caplog, metodo):
+    cadastro, token = porta
+    dados.mkdir()
+    dados.chmod(0o755)
+    caplog.set_level(logging.INFO, logger="palacio_mcp")
+    pedidos = [("/codex/indice", {})] + [("/codex/arquivo", {"caminho": c}) for c in ("projetos/palacio/diario.md", "eu/mestre.md")]
+    async with asgi_server(criar_servidor(palacio, pasta_tokens=cadastro.pasta)) as rodando:
+        async with rodando.http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+            for rota, parametros in pedidos:
+                r = await http.request(metodo, rota, params=parametros)
+                assert (r.status_code, r.text) == (503, "" if metodo == "HEAD" else str(FalhaNoContador("detalhe")))
+    registros = [r.getMessage() for r in caplog.records if r.name.startswith("palacio_mcp")]
+    assert len([r for r in registros if "contador de uso falhou" in r and "chmod 700" in r]) == len(pedidos)
+    assert not any("diario.md" in r or "mestre.md" in r for r in registros)  # o caminho pedido segue fora do log
+
+
+async def test_erro_inesperado_entra_so_com_o_tipo(palacio, porta, uso, monkeypatch):
+    cadastro, token = porta
+
+    def sem_permissao(*args):
+        raise PermissionError(13, "Permission denied", str(palacio))
+
+    monkeypatch.setattr(acervo, "ler_codex", sem_permissao)
+    async with asgi_server(criar_servidor(palacio, pasta_tokens=cadastro.pasta)) as rodando:
+        async with rodando.http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+            r = await http.get("/codex/arquivo", params={"caminho": "projetos/palacio/diario.md"})
+            assert r.status_code == 500 and str(palacio) not in r.text
+    [linha] = uso()
+    assert (linha["resultado"], linha["caracteres"], linha["motivo"]) == ("falhou", 0, "PermissionError")
+
+
+async def test_leitura_presa_no_disco_nao_para_os_outros_pedidos(palacio, porta, monkeypatch):
+    cadastro, token = porta
+    comecou, disco = threading.Event(), threading.Event()
+
+    def ler_devagar(*args):
+        comecou.set()
+        return "texto" if disco.wait(5) else "o servidor inteiro parou"
+
+    monkeypatch.setattr(acervo, "ler_codex", ler_devagar)
+    async with asgi_server(criar_servidor(palacio, pasta_tokens=cadastro.pasta)) as rodando:
+        async with rodando.http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+            presa = asyncio.create_task(http.get("/codex/arquivo", params={"caminho": "projetos/palacio/diario.md"}))
+            assert await asyncio.to_thread(comecou.wait, 5)
+            assert (await http.get("/codex/arquivo")).status_code == 400
+            disco.set()
+            assert (await presa).text == "texto"
+
+
+async def test_contador_nao_guarda_o_token_nem_o_nome_dele(palacio, porta, dados):
+    cadastro, _ = porta
+    token = cadastro.criar("nome-do-token", ["eu/mestre.md"], palacio)
+    async with asgi_server(criar_servidor(palacio, pasta_tokens=cadastro.pasta)) as rodando:
+        async with rodando.http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+            assert (await http.get("/codex/indice")).status_code == 200
+            assert (await http.get("/codex/arquivo", params={"caminho": "eu/mestre.md"})).status_code == 200
+            # O token colado no lugar errado também não pode ir parar lá.
+            assert (await http.get("/codex/arquivo", params={"caminho": token})).status_code == 403
+            assert (await http.get("/codex/arquivo", params={"caminho": "eu/mestre.md", "token": token})).status_code == 400
+    registro = (dados / "uso.jsonl").read_text()
+    assert registro.count("\n") == 4
+    for proibido in (token, resumo(token), "nome-do-token", "# Prompt mestre"):
+        assert proibido not in registro
 
 
 async def test_corrupcao_nao_abre_acesso_e_erro_head_sem_corpo(palacio, porta):

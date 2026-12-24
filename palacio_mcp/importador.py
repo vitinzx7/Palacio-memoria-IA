@@ -6,6 +6,7 @@ from pathlib import Path
 
 from . import arquivos, config, gravador
 from .acervo import AcessoNegado
+from .contador import FalhaNoContador
 
 
 def ler_nota(repo: Path) -> str:
@@ -47,6 +48,9 @@ def main(argv: list[str] | None = None) -> int:
         importar(args.repo, raiz, args.projeto)
     except (AcessoNegado, ValueError) as erro:
         print(f"recusado: {erro}", file=sys.stderr)
+        return 1
+    except FalhaNoContador as falha:
+        print(f"recusado: o contador de uso falhou e nada foi gravado. {falha.detalhe}", file=sys.stderr)
         return 1
     return 0
 
