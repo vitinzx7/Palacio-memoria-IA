@@ -306,7 +306,7 @@ recebe 421.**
   `projetos/` e `estudo/` (só pastas de verdade, sem link, com nome válido),
   para o cliente reaproveitar um tema em vez de criar outro parecido.
 - `ler_arquivo(caminho)`: devolve um `.md` do acervo. Recusa:
-  - caminho absoluto (`/…`, `~…`, `C:…`);
+  - caminho absoluto (`/…`, `~…`, `C:…`) ou com mais de 1024 caracteres;
   - arquivo que não termina em `.md`, inclusive link `.md` que aponta para outro tipo;
   - qualquer caminho cujo destino real sai do acervo (`../`, link simbólico);
   - qualquer coisa em `projetos/<nome>/conversas/`, sempre, sem opção de liberar.
@@ -340,9 +340,11 @@ As outras origens: `[terminal]` (Claude Code, pelo `/registrar`) e
 `[codex-web]` (nota do Codex importada com `palacio_mcp.importador`).
 
 As mensagens de erro não citam caminhos do sistema. Erros inesperados viram
-mensagem genérica (`mask_error_details`). O log do FastMCP e do SDK nunca
-desce abaixo de INFO, porque em DEBUG eles registram os argumentos de cada
-chamada, inclusive texto recusado por conter segredo.
+mensagem genérica (`mask_error_details`). Se o sistema não deixar ler um
+arquivo, o log leva só o tipo do erro (`leitura falhou: PermissionError`), e o
+arquivo pedido aparece no [contador de uso](#contador-de-uso). O log do
+FastMCP e do SDK nunca desce abaixo de INFO, porque em DEBUG eles registram os
+argumentos de cada chamada, inclusive texto recusado por conter segredo.
 
 ## Diário
 

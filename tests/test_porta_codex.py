@@ -125,6 +125,23 @@ async def test_arquivo_permitido_e_revalidado(palacio, porta, tmp_path, tipo):
             assert "projetos/palacio/diario.md" not in (await http.get("/codex/indice")).text
 
 
+async def test_pasta_sem_permissao_vira_404_e_fica_fora_do_log(palacio, porta, uso, logs):
+    cadastro, token = porta
+    pasta = palacio / "projetos/palacio"
+    pasta.chmod(0)
+    try:
+        async with asgi_server(criar_servidor(palacio, pasta_tokens=cadastro.pasta)) as rodando:
+            async with rodando.http_client(headers={"Authorization": f"Bearer {token}"}) as http:
+                arquivo = await http.get("/codex/arquivo", params={"caminho": "projetos/palacio/diario.md"})
+                indice = await http.get("/codex/indice")
+    finally:
+        pasta.chmod(0o755)
+    assert (arquivo.status_code, arquivo.text) == (404, "arquivo indisponível")
+    assert (indice.status_code, indice.text) == (200, "# Arquivos autorizados\n")
+    assert [linha["resultado"] for linha in uso()] == ["recusado", "aceito"]
+    assert not any(str(palacio) in registro for registro in logs)
+
+
 async def test_host_origin_e_oauth_continuam_separados(palacio, porta, tmp_path, monkeypatch):
     cadastro, token = porta
     login = Login("http://127.0.0.1", "dono-teste", "cliente-teste", "segredo-sintetico-de-teste")

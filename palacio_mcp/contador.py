@@ -23,12 +23,11 @@ from pathlib import Path
 from typing import Literal
 
 from . import arquivos, config, segredos
-from .acervo import AcessoNegado
+from .acervo import LIMITE_CAMINHO, AcessoNegado
 
 ARQUIVO = "uso.jsonl"
 Porta = Literal["claude-web", "gpt", "codex-web", "terminal", "desconhecida"]
 Acao = Literal["ler", "gravar"]
-LIMITE_CAMINHO = 1024
 # O caminho pedido pode ter qualquer tamanho. O filtro de segredos só vê este
 # começo, com folga para reconhecer um segredo que atravesse o ponto do corte.
 JANELA_DO_FILTRO = 2 * LIMITE_CAMINHO

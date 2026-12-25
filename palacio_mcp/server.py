@@ -282,6 +282,10 @@ def criar_servidor(
             return await asyncio.to_thread(ler)
         except RECUSAS as erro:
             raise ToolError(str(erro)) from None
+        except OSError as erro:
+            # A mensagem do erro cita o caminho inteiro, então o log fica só com o tipo.
+            logger.error("leitura falhou: %s", type(erro).__name__)
+            raise ToolError("não deu para ler o arquivo; o motivo está no log do servidor") from None
 
     # output_schema=None: devolve o texto uma vez só, sem a cópia {"result": ...}.
     @mcp.tool(description=DESCRICAO_LER_INDICE, annotations=SO_LEITURA, output_schema=None)
