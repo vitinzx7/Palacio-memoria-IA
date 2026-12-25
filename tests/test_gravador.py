@@ -181,13 +181,13 @@ def test_sem_modo_de_acrescimo_a_mesma_tentativa_sobrescreve(tmp_path):
     assert arquivo.read_bytes() == b"SOBRESCRITOiga\n"
 
 
-def gravar_pelo_terminal(palacio, dados, projeto, texto):
+def gravar_pelo_terminal(palacio, dados, *argumentos, texto):
     """Roda o gravador do jeito que a skill /registrar roda, mas numa cópia do pacote:
     o .dados fica ao lado dele, e o do projeto guarda o registro de verdade."""
     copia = dados.parent
     shutil.copytree(RAIZ_DO_PROJETO / "palacio_mcp", copia / "palacio_mcp")
     return subprocess.run(
-        [sys.executable, "-m", "palacio_mcp.gravador", projeto],
+        [sys.executable, "-m", "palacio_mcp.gravador", *argumentos],
         input=texto,
         capture_output=True,
         text=True,
@@ -197,7 +197,7 @@ def gravar_pelo_terminal(palacio, dados, projeto, texto):
 
 
 def test_linha_de_comando_grava_com_origem_terminal(palacio, dados, uso):
-    resultado = gravar_pelo_terminal(palacio, dados, "palacio", "- Mudei: pela linha de comando\n")
+    resultado = gravar_pelo_terminal(palacio, dados, "palacio", texto="- Mudei: pela linha de comando\n")
     assert resultado.returncode == 0, resultado.stderr
     assert "gravado no fim de projetos/palacio/diario.md: ## " in resultado.stdout
     texto = (palacio / "projetos/palacio/diario.md").read_text(encoding="utf-8")
@@ -210,7 +210,7 @@ def test_linha_de_comando_grava_com_origem_terminal(palacio, dados, uso):
 
 def test_linha_de_comando_recusa_token_sem_repetir(palacio, tmp_path, dados, uso):
     antes = foto(tmp_path)
-    resultado = gravar_pelo_terminal(palacio, dados, "palacio", f"- Decidi: {TOKEN_FALSO}\n")
+    resultado = gravar_pelo_terminal(palacio, dados, "palacio", texto=f"- Decidi: {TOKEN_FALSO}\n")
     assert resultado.returncode == 1
     assert "recusado: texto recusado inteiro" in resultado.stderr
     assert TOKEN_FALSO not in resultado.stderr + resultado.stdout
@@ -225,7 +225,7 @@ def test_linha_de_comando_diz_o_conserto_quando_o_contador_falha(palacio, tmp_pa
     dados.mkdir()
     dados.chmod(0o755)
     antes = foto(tmp_path)
-    resultado = gravar_pelo_terminal(palacio, dados, "palacio", "- Mudei: x\n")
+    resultado = gravar_pelo_terminal(palacio, dados, "palacio", texto="- Mudei: x\n")
     assert resultado.returncode == 1
     assert "recusado: o contador de uso falhou e nada foi gravado" in resultado.stderr
     assert f"chmod 700 {shlex.quote(str(dados))}" in resultado.stderr
@@ -617,6 +617,117 @@ def test_ideia_recusa_link_simbolico(palacio, tmp_path):
     with pytest.raises(AcessoNegado, match="sem link simbólico"):
         idear(palacio)
     assert foto(tmp_path) == antes
+
+
+CONTEXTO = "# Contexto: leitor\n\n## Decisões\n\n- usar SQLite"
+
+
+@pytest.mark.parametrize("caminho", ["projetos/leitor/contexto.md", "projetos/palacio/contexto-2.md", "estudo/redes/resumo.md"])
+def test_arquivo_do_zero_e_criado_e_conta(palacio, uso, caminho):
+    assert gravador.criar(palacio, caminho, CONTEXTO + "\n") == len(CONTEXTO)
+    assert (palacio / caminho).read_text(encoding="utf-8") == CONTEXTO + "\n"
+    [linha] = uso()
+    assert (linha["porta"], linha["acao"], linha["caminho"]) == ("terminal", "gravar", caminho)
+    assert (linha["resultado"], linha["caracteres"]) == ("aceito", len(CONTEXTO))
+
+
+def test_arquivo_que_ja_existe_nao_e_tocado_nem_conta(palacio, tmp_path, uso):
+    gravador.criar(palacio, "projetos/leitor/contexto.md", CONTEXTO)
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match="já existe"):
+        gravador.criar(palacio, "projetos/leitor/contexto.md", "# Outro")
+    assert foto(tmp_path) == antes
+    assert [(linha["resultado"], linha["caracteres"]) for linha in uso()] == [("aceito", len(CONTEXTO)), ("recusado", 0)]
+
+
+def test_arquivo_criado_por_outro_no_meio_nao_e_sobrescrito(palacio, tmp_path, uso, monkeypatch):
+    (palacio / "projetos/palacio/contexto.md").write_text("de outro programa\n", encoding="utf-8")
+    antes = foto(tmp_path)
+    # Como se o arquivo tivesse aparecido logo depois da conferência.
+    monkeypatch.setattr(Path, "exists", lambda self: False)
+    with pytest.raises(AcessoNegado, match="já existe"):
+        gravador.criar(palacio, "projetos/palacio/contexto.md", CONTEXTO)
+    monkeypatch.undo()
+    assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize(
+    ("caminho", "motivo"),
+    [
+        ("eu/novo.md", "arquivo novo só em"),
+        ("padroes/novo.md", "arquivo novo só em"),
+        ("ideias/ideias.md", "arquivo novo só em"),
+        ("INDEX.md", "arquivo novo só em"),
+        ("projetos/solto.md", "arquivo novo só em"),
+        ("projetos/palacio/conversas/x.md", "arquivo novo só em"),
+        ("projetos/palacio/../../eu/x.md", "arquivo novo só em"),
+        ("/projetos/palacio/x.md", "arquivo novo só em"),
+        ("projetos/palacio/x.txt", "arquivo novo só em"),
+        ("projetos/palacio/.x.md", "arquivo novo só em"),
+        ("projetos/palacio/x.md\n", "arquivo novo só em"),
+        ("projetos/../x.md", "nome de projeto inválido"),
+        ("projetos/Palacio/x.md", "nome de projeto inválido"),
+        ("estudo/a b/x.md", "nome de tema inválido"),
+        ("projetos/novo/diario.md", "entradas com data e origem"),
+        ("projetos/novo/relatos.md", "entradas com data e origem"),
+        ("estudo/novo/notas.md", "entradas com data e origem"),
+    ],
+)
+def test_arquivo_do_zero_so_nasce_em_projeto_ou_tema(palacio, tmp_path, uso, caminho, motivo):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match=motivo):
+        gravador.criar(palacio, caminho, CONTEXTO)
+    assert foto(tmp_path) == antes
+    assert [linha["resultado"] for linha in uso()] == ["recusado"]
+
+
+@pytest.mark.parametrize("projeto", ["link-eu", "link-padroes", "link-conversas", "link-fora"])
+def test_arquivo_do_zero_nao_segue_link(palacio, tmp_path, projeto):
+    links_para_lugares_proibidos(palacio, tmp_path)
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado):
+        gravador.criar(palacio, f"projetos/{projeto}/contexto.md", CONTEXTO)
+    assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize(
+    ("texto", "motivo"),
+    [
+        (f"# Contexto\n\n{TOKEN_FALSO}", "parece conter segredo"),
+        ("# Contexto\u200b", "invisível"),
+        (" \n", "vazio"),
+        ("x" * 50001, "o limite é 50000 caracteres"),
+    ],
+)
+def test_arquivo_do_zero_passa_pelo_mesmo_filtro(palacio, tmp_path, texto, motivo):
+    antes = foto(tmp_path)
+    with pytest.raises(AcessoNegado, match=motivo):
+        gravador.criar(palacio, "projetos/leitor/contexto.md", texto)
+    assert foto(tmp_path) == antes
+    assert not (palacio / "projetos/leitor").exists()
+
+
+def test_disco_cheio_nao_deixa_arquivo_do_zero_pela_metade(palacio, uso, arquivos_de_ate):
+    with arquivos_de_ate(1000), pytest.raises(OSError):
+        gravador.criar(palacio, "projetos/leitor/contexto.md", "x" * 1500)
+    assert not (palacio / "projetos/leitor/contexto.md").exists()
+    assert [linha["resultado"] for linha in uso()] == ["aceito", "falhou"]
+    assert gravador.criar(palacio, "projetos/leitor/contexto.md", "x" * 1500) == 1500
+
+
+def test_linha_de_comando_cria_arquivo_do_zero(palacio, dados, uso):
+    resultado = gravar_pelo_terminal(palacio, dados, "--novo", "projetos/leitor/contexto.md", texto=CONTEXTO)
+    assert resultado.returncode == 0, resultado.stderr
+    assert resultado.stdout == f"criado projetos/leitor/contexto.md: {len(CONTEXTO)} caracteres\n"
+    assert (palacio / "projetos/leitor/contexto.md").read_text(encoding="utf-8") == CONTEXTO + "\n"
+    assert [linha["caminho"] for linha in uso()] == ["projetos/leitor/contexto.md"]
+
+
+def test_linha_de_comando_sem_o_caminho_do_arquivo_novo_mostra_o_uso(palacio, tmp_path, dados, uso):
+    antes = foto(tmp_path)
+    resultado = gravar_pelo_terminal(palacio, dados, "--novo", texto=CONTEXTO)
+    assert resultado.returncode == 2 and "--novo <caminho>" in resultado.stderr
+    assert foto(tmp_path) == antes and uso() == []
 
 
 def test_servico_libera_escrita_em_toda_sala_do_gravador():
