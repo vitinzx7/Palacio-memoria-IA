@@ -12,6 +12,7 @@ Uso pelo terminal (/registrar), com o texto pela entrada padrão:
     python -m palacio_mcp.gravador <projeto>
 """
 
+import fcntl
 import os
 import stat
 import sys
@@ -153,16 +154,22 @@ def caminho_do_diario(raiz: Path, projeto: str) -> Path:
 
 
 def abrir_para_acrescimo(caminho: Path) -> int:
-    """Descritor do arquivo aberto só para acréscimo."""
+    """Descritor do arquivo aberto só para acréscimo, já trancado."""
     try:
         fd = os.open(caminho, FLAGS_ACRESCIMO, 0o644)
     except OSError:
         raise AcessoNegado(f"não foi possível abrir {caminho.name}") from None
-    info = os.fstat(fd)
-    # Link físico (st_nlink > 1) também levaria a escrita para outro arquivo.
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    try:
+        info = os.fstat(fd)
+        # Link físico (st_nlink > 1) também levaria a escrita para outro arquivo.
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise AcessoNegado(f"{caminho.name} precisa ser um arquivo comum, sem link")
+        # O servidor e o gravador do terminal são processos diferentes. Sem um esperar
+        # o outro, desfazer uma gravação que falhou apagaria a entrada do vizinho.
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except BaseException:
         os.close(fd)
-        raise AcessoNegado(f"{caminho.name} precisa ser um arquivo comum, sem link")
+        raise
     return fd
 
 
@@ -175,8 +182,14 @@ def _termina_com_quebra(caminho: Path, tamanho: int) -> bool:
 
 
 def _escrever_tudo(fd: int, dados: bytes) -> None:
-    while dados:
-        dados = dados[os.write(fd, dados) :]
+    """Se parar no meio, o arquivo volta ao tamanho de antes: some só o pedaço desta gravação."""
+    tamanho = os.fstat(fd).st_size
+    try:
+        while dados:
+            dados = dados[os.write(fd, dados) :]
+    except BaseException:  # também o Ctrl+C de quem grava pelo terminal
+        os.ftruncate(fd, tamanho)
+        raise
 
 
 def _acrescentar(

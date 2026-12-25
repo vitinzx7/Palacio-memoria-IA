@@ -4,6 +4,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -254,6 +255,56 @@ def test_escrita_que_falha_deixa_duas_linhas_com_o_mesmo_id(palacio, uso, monkey
         aceita, falha = uso()[antes:]
         assert aceita["id"] == falha["id"]
         assert (aceita["resultado"], falha["resultado"], falha["motivo"]) == ("aceito", "falhou", "OSError")
+
+
+@pytest.mark.parametrize(
+    ("gravar", "arquivo"),
+    [
+        (lambda palacio: acrescentar(palacio, "palacio", "- Mudei: " + "x" * 1500), "projetos/palacio/diario.md"),
+        (lambda palacio: acrescentar(palacio, "novo", "- Mudei: " + "x" * 1500), "projetos/novo/diario.md"),
+        (lambda palacio: idear(palacio, ideia="x" * 1500), "ideias/ideias.md"),
+    ],
+    ids=["diario", "diario-novo", "ideia"],
+)
+def test_disco_cheio_no_meio_nao_deixa_meia_entrada(palacio, uso, arquivos_de_ate, gravar, arquivo):
+    arquivo = palacio / arquivo
+    antes = arquivo.read_bytes() if arquivo.exists() else b""
+    # Cabem as linhas do contador e o começo da entrada, mas não a entrada toda.
+    with arquivos_de_ate(1000), pytest.raises(OSError):
+        gravar(palacio)
+    assert arquivo.read_bytes() == antes
+    assert [linha["resultado"] for linha in uso()] == ["aceito", "falhou"]
+    gravar(palacio)
+    depois = arquivo.read_text(encoding="utf-8")
+    assert depois.startswith("# ") and depois.count("## 2026-10-23 21:00 [terminal]") == 1
+
+
+def test_ctrl_c_no_meio_tambem_nao_deixa_meia_entrada(palacio, monkeypatch):
+    diario = palacio / "projetos/palacio/diario.md"
+    antes = diario.read_bytes()
+    escrever = os.write
+
+    def interrompido(fd, dados):
+        if b"## 2026-10-23" not in dados:  # as linhas do contador passam
+            return escrever(fd, dados)
+        escrever(fd, dados[:20])
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "write", interrompido)
+    with pytest.raises(KeyboardInterrupt):
+        acrescentar(palacio, "palacio", "- Mudei: x")
+    assert diario.read_bytes() == antes
+
+
+def test_uma_gravacao_espera_a_outra_no_mesmo_arquivo(palacio):
+    # Sem esperar, desfazer uma gravação que falhou levaria junto a entrada da outra.
+    with ThreadPoolExecutor(1) as segunda, open(palacio / "projetos/palacio/diario.md", "rb") as primeira:
+        fcntl.flock(primeira, fcntl.LOCK_EX)
+        gravacao = segunda.submit(acrescentar, palacio, "palacio", "- Mudei: x")
+        with pytest.raises(TimeoutError):
+            gravacao.result(timeout=0.3)
+        fcntl.flock(primeira, fcntl.LOCK_UN)
+        assert gravacao.result(timeout=5) == "## 2026-10-23 21:00 [terminal]"
 
 
 def test_recusa_que_so_aparece_ao_abrir_o_arquivo_fecha_a_linha_como_falha(palacio, uso):

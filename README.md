@@ -352,6 +352,9 @@ quanto do terminal:
 - abre o diário com `O_APPEND` (o modo do `'a'` do Python) e `O_NOFOLLOW`,
   nunca com `'w'` nem leitura+escrita: o sistema operacional manda toda escrita
   para o fim, então entrada antiga não é sobrescrita;
+- se a escrita parar no meio (disco cheio, `Ctrl+C`), tira só o pedaço que ela
+  mesma pôs, para não sobrar meia entrada; duas gravações no mesmo arquivo
+  esperam uma pela outra;
 - grava só em `projetos/<nome>/diario.md` e `estudo/<tema>/notas.md`, com o
   nome em `[a-z0-9][a-z0-9-]*` (até 64 caracteres), e cria a pasta e o
   arquivo se faltarem;

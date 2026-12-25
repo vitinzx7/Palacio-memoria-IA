@@ -2,13 +2,11 @@ import json
 import logging
 import os
 import re
-import resource
 import shlex
 import stat
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import contextmanager
 from datetime import datetime
 
 import pytest
@@ -150,18 +148,7 @@ def test_operacao_que_termina_sem_aceitar_e_erro(contador):
             pass
 
 
-@contextmanager
-def arquivos_de_ate(tamanho: int):
-    """Imita o disco enchendo no meio: o sistema aceita a escrita até o limite e recusa o resto."""
-    atual, maximo = resource.getrlimit(resource.RLIMIT_FSIZE)
-    resource.setrlimit(resource.RLIMIT_FSIZE, (tamanho, maximo))
-    try:
-        yield
-    finally:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (atual, maximo))
-
-
-def test_disco_cheio_no_meio_da_linha_nao_deixa_pedaco(contador):
+def test_disco_cheio_no_meio_da_linha_nao_deixa_pedaco(contador, arquivos_de_ate):
     ler(contador)
     antes = bruto(contador)
     with arquivos_de_ate(len(antes) + 40):
