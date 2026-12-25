@@ -136,7 +136,7 @@ def test_recusa_token_falso_sem_repetir_o_token(palacio, tmp_path):
     [
         ("", "texto vazio"),
         ("   \n  ", "texto vazio"),
-        ("x" * 4001, "longo demais"),
+        ("x" * (gravador.LIMITE_TEXTO + 1), "longo demais"),
         ("- Mudei: \x1b[31mvermelho", "caractere de controle"),
         ("- Mudei: g​hp_", "caractere de controle"),
         ("- Mudei: a\x00b", "caractere de controle"),
@@ -459,6 +459,14 @@ def test_relato_tem_as_mesmas_recusas_de_texto_do_diario(palacio, tmp_path, text
     with pytest.raises(AcessoNegado, match=motivo):
         relatar(palacio, "palacio", texto)
     assert foto(tmp_path) == antes
+
+
+@pytest.mark.parametrize("gravar", [acrescentar, relatar])
+def test_diario_e_relato_aceitam_ate_8_mil_caracteres(palacio, gravar):
+    cheio = "- " + "x" * 7998
+    gravar(palacio, "palacio", cheio)
+    with pytest.raises(AcessoNegado, match="o limite é 8000 caracteres"):
+        gravar(palacio, "palacio", cheio + "x")
 
 
 @pytest.mark.parametrize("projeto", ["../eu", "..", "Palacio", "a/b", "palacio/conversas", "", "ação"])

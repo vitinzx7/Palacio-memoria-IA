@@ -27,8 +27,8 @@ from .acervo import NOME_DE_PASTA, AcessoNegado, em_conversas
 from .contador import Contador, FalhaNoContador
 
 NOME_PROJETO = NOME_DE_PASTA
-LIMITE_TEXTO = 4000
-# Nota de estudo junta a explicação inteira de uma sessão; entrada de diário é curta.
+LIMITE_TEXTO = 8000
+# Nota de estudo junta a explicação inteira de uma sessão; entrada de diário é mais curta.
 LIMITE_ESTUDO = 12000
 Origem = Literal["terminal", "claude-web", "gpt", "codex-web"]
 ORIGENS: tuple[str, ...] = get_args(Origem)

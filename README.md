@@ -314,7 +314,7 @@ recebe 421.**
   `projetos/<projeto>/diario.md`. Não é marcada como só leitura.
 - `adicionar_relato(projeto, texto)`: acrescenta o relato de uma conversa,
   com as palavras do agente, no fim de `projetos/<projeto>/relatos.md`. Mesmas
-  travas e mesmo limite do diário (4000 caracteres). Só `claude-web` e `gpt`
+  travas e mesmo limite do diário (8000 caracteres). Só `claude-web` e `gpt`
   gravam aqui, e o cabeçalho de toda entrada leva, posto pelo servidor, o aviso
   "relato do agente, não é transcrição". A cópia exata da conversa continua só
   no terminal, em `conversas/`.
@@ -365,7 +365,7 @@ quanto do terminal:
 - recusa o texto inteiro se ele tiver segredo (`segredos.py`; o gitleaks não
   está instalado), caractere de controle ou invisível, linha começando com `#`
   (o cabeçalho é do gravador, então nem comentário de shell dentro de bloco
-  de código passa) ou mais de 4000 caracteres no diário e 12000 no estudo;
+  de código passa) ou mais de 8000 caracteres no diário e 12000 no estudo;
 - grava `## AAAA-MM-DD HH:MM [origem]` seguido do texto, o mesmo formato do
   `/registrar`.
 
