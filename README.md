@@ -29,7 +29,7 @@ scripts/           cliente que o Codex usa para ler pelas rotas
 tests/             pytest (acervo falso e GitHub falso, nunca o ~/palacio, a .dados nem a rede)
 .github/workflows/ CI: roda os testes no GitHub em cada PR e em cada push na main
 .env.example       modelo do .env
-deploy/            proposta de serviço systemd (não instalada)
+deploy/            modelo do serviço systemd que sobe o servidor no boot
 .dados/            criada pelo servidor: login (cifrado), hash dos tokens do Codex e contador de uso (no .gitignore)
 logs/              log do servidor quando sobe com nohup (no .gitignore)
 ```
@@ -236,7 +236,7 @@ O conector do ChatGPT usa a mesma URL e o mesmo login; o redirect dele
 ## Checklist dos testes de fora (pelo 4G)
 
 - [ ] `curl -i https://meu-pc.<tailnet>.ts.net/mcp` sem token: `401`.
-- [ ] Conector com a sua conta: as 3 ferramentas funcionam.
+- [ ] Conector com a sua conta: as 6 ferramentas funcionam.
 - [ ] Conector logado com outra conta do GitHub: nenhuma ferramenta aparece, e
       chamar uma dá "acesso negado ... lista de permitidos".
 - [ ] Pedir ao Claude para ler `../../.ssh/id_rsa`, `/etc/passwd` e
