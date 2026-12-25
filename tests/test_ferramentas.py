@@ -119,18 +119,40 @@ async def test_arquivo_inexistente(cliente, tmp_path):
     assert "não encontrado" in await recusa(cliente, tmp_path, "projetos/palacio/nao-existe.md")
 
 
-async def test_erro_inesperado_nao_vaza_detalhe(cliente, tmp_path, palacio, uso):
-    # Sem permissão de leitura, o Python levanta PermissionError com o caminho
-    # na mensagem; o servidor precisa trocar isso por uma mensagem genérica.
-    diario = palacio / "projetos" / "palacio" / "diario.md"
-    diario.chmod(0)
-    try:
-        mensagem = await recusa(cliente, tmp_path, "projetos/palacio/diario.md")
-    finally:
-        diario.chmod(0o644)
-    assert "Permission" not in mensagem and "diario.md" not in mensagem
+async def test_caminho_longo_demais_e_recusado_antes_do_disco(logs, cliente, tmp_path, uso):
+    caminho = "pasta-longa/" * 100 + "x.md"
+    assert await recusa(cliente, tmp_path, caminho) == "caminho longo demais: o limite é 1024 caracteres"
     [linha] = uso()
-    assert (linha["resultado"], linha["motivo"], linha["caracteres"]) == ("falhou", "PermissionError", 0)
+    assert (linha["resultado"], linha["motivo"]) == ("recusado", "caminho longo demais: o limite é 1024 caracteres")
+    assert not any("pasta-longa" in registro for registro in logs)
+
+
+@pytest.mark.parametrize(
+    ("caminho", "sem_permissao", "tipo"),
+    [
+        ("projetos/palacio/diario.md", "projetos/palacio/diario.md", "PermissionError"),
+        ("projetos/palacio/diario.md", "projetos/palacio", "PermissionError"),
+        ("n" * 300 + ".md", None, "OSError"),
+    ],
+    ids=["arquivo-fechado", "pasta-fechada", "nome-longo"],
+)
+async def test_erro_do_sistema_nao_leva_o_caminho_para_a_ia_nem_para_o_log(
+    logs, cliente, tmp_path, palacio, uso, caminho, sem_permissao, tipo
+):
+    # A mensagem desses erros traz o caminho inteiro: fica só o tipo.
+    alvo = palacio / (sem_permissao or "")
+    modo = alvo.stat().st_mode
+    if sem_permissao:
+        alvo.chmod(0)
+    try:
+        mensagem = await recusa(cliente, tmp_path, caminho)
+    finally:
+        alvo.chmod(modo)
+    assert mensagem == "não deu para ler o arquivo; o motivo está no log do servidor"
+    assert f"leitura falhou: {tipo}" in logs
+    assert not any(caminho in registro or str(palacio) in registro for registro in logs)
+    [linha] = uso()
+    assert (linha["resultado"], linha["motivo"], linha["caracteres"]) == ("falhou", tipo, 0)
 
 
 LEITURAS = [("ler_indice", {}), ("ler_arquivo", {"caminho": "projetos/palacio/diario.md"})]

@@ -13,6 +13,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from . import arquivos
 
 LIMITE_LEITURA = 256 * 1024
+LIMITE_CAMINHO = 1024
 # Nome de pasta de projeto ou de tema de estudo.
 NOME_DE_PASTA = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 SALAS_COM_PASTAS = ("projetos", "estudo")
@@ -32,6 +33,8 @@ def resolver(raiz: Path, caminho: str) -> Path:
     """Devolve o caminho real de um .md do acervo ou levanta AcessoNegado."""
     if not caminho or not caminho.strip() or "\x00" in caminho:
         raise AcessoNegado("caminho vazio ou inválido")
+    if len(caminho) > LIMITE_CAMINHO:
+        raise AcessoNegado(f"caminho longo demais: o limite é {LIMITE_CAMINHO} caracteres")
     if caminho.startswith(("/", "\\", "~")) or PureWindowsPath(caminho).drive:
         raise AcessoNegado(
             "use um caminho relativo ao palácio, como projetos/palacio/diario.md"
@@ -93,7 +96,7 @@ def partes_codex(caminho: str) -> tuple[str, ...]:
     if (
         not isinstance(caminho, str)
         or not caminho
-        or len(caminho) > 1024
+        or len(caminho) > LIMITE_CAMINHO
         or caminho.startswith(("/", "~"))
         or "\\" in caminho
         or "%" in caminho
@@ -114,8 +117,8 @@ def ler_codex(raiz: Path, caminho: str) -> str:
     partes = partes_codex(caminho)
     # Reaproveita as guardas do acervo. A abertura seguinte não segue links e
     # confere o descritor real, inclusive se algo mudou depois de resolver().
-    resolver(raiz, caminho)
     try:
+        resolver(raiz, caminho)
         with arquivos.arquivo(raiz, partes) as fd:
             return arquivos.ler_limitado(fd, LIMITE_LEITURA).decode("utf-8")
     except (OSError, UnicodeError):

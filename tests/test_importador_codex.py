@@ -46,7 +46,7 @@ def test_importa_so_apos_confirmar_e_nao_modifica_nota(repo, palacio, interativo
     assert linha["caracteres"] == len("- Mudei: implementação testada")
 
 
-@pytest.mark.parametrize("texto", ["- Mudei: " + "ghp_" + "A1b2" * 10, "- Mudei: " + "plc_" + "A" * 43, "- Mudei: \x1b[31m", "## 2020-01-01 [terminal]", "   # forjado [codex]", "x" * 4001])
+@pytest.mark.parametrize("texto", ["- Mudei: " + "ghp_" + "A1b2" * 10, "- Mudei: " + "plc_" + "A" * 43, "- Mudei: \x1b[31m", "## 2020-01-01 [terminal]", "   # forjado [codex]", "x" * (gravador.LIMITE_TEXTO + 1)])
 def test_valida_antes_de_mostrar_ou_confirmar(repo, palacio, texto, interativo, monkeypatch, capsys):
     (repo / ".palacio/entrada.md").write_text(texto)
     antes = (palacio / "projetos/palacio/diario.md").read_bytes()

@@ -1,4 +1,4 @@
-# Proposta de serviço systemd para o palacio-mcp. NÃO está instalado.
+# Modelo do serviço systemd do palacio-mcp.
 # Troque "usuario" pelo seu. Como instalar (precisa de sudo): ver "Subir no boot com systemd" no README.
 
 [Unit]

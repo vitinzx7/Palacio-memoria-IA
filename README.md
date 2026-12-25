@@ -29,7 +29,7 @@ scripts/           cliente que o Codex usa para ler pelas rotas
 tests/             pytest (acervo falso e GitHub falso, nunca o ~/palacio, a .dados nem a rede)
 .github/workflows/ CI: roda os testes no GitHub em cada PR e em cada push na main
 .env.example       modelo do .env
-deploy/            proposta de serviço systemd (não instalada)
+deploy/            modelo do serviço systemd que sobe o servidor no boot
 .dados/            criada pelo servidor: login (cifrado), hash dos tokens do Codex e contador de uso (no .gitignore)
 logs/              log do servidor quando sobe com nohup (no .gitignore)
 ```
@@ -236,7 +236,7 @@ O conector do ChatGPT usa a mesma URL e o mesmo login; o redirect dele
 ## Checklist dos testes de fora (pelo 4G)
 
 - [ ] `curl -i https://meu-pc.<tailnet>.ts.net/mcp` sem token: `401`.
-- [ ] Conector com a sua conta: as 3 ferramentas funcionam.
+- [ ] Conector com a sua conta: as 6 ferramentas funcionam.
 - [ ] Conector logado com outra conta do GitHub: nenhuma ferramenta aparece, e
       chamar uma dá "acesso negado ... lista de permitidos".
 - [ ] Pedir ao Claude para ler `../../.ssh/id_rsa`, `/etc/passwd` e
@@ -306,7 +306,7 @@ recebe 421.**
   `projetos/` e `estudo/` (só pastas de verdade, sem link, com nome válido),
   para o cliente reaproveitar um tema em vez de criar outro parecido.
 - `ler_arquivo(caminho)`: devolve um `.md` do acervo. Recusa:
-  - caminho absoluto (`/…`, `~…`, `C:…`);
+  - caminho absoluto (`/…`, `~…`, `C:…`) ou com mais de 1024 caracteres;
   - arquivo que não termina em `.md`, inclusive link `.md` que aponta para outro tipo;
   - qualquer caminho cujo destino real sai do acervo (`../`, link simbólico);
   - qualquer coisa em `projetos/<nome>/conversas/`, sempre, sem opção de liberar.
@@ -314,7 +314,7 @@ recebe 421.**
   `projetos/<projeto>/diario.md`. Não é marcada como só leitura.
 - `adicionar_relato(projeto, texto)`: acrescenta o relato de uma conversa,
   com as palavras do agente, no fim de `projetos/<projeto>/relatos.md`. Mesmas
-  travas e mesmo limite do diário (4000 caracteres). Só `claude-web` e `gpt`
+  travas e mesmo limite do diário (8000 caracteres). Só `claude-web` e `gpt`
   gravam aqui, e o cabeçalho de toda entrada leva, posto pelo servidor, o aviso
   "relato do agente, não é transcrição". A cópia exata da conversa continua só
   no terminal, em `conversas/`.
@@ -340,9 +340,11 @@ As outras origens: `[terminal]` (Claude Code, pelo `/registrar`) e
 `[codex-web]` (nota do Codex importada com `palacio_mcp.importador`).
 
 As mensagens de erro não citam caminhos do sistema. Erros inesperados viram
-mensagem genérica (`mask_error_details`). O log do FastMCP e do SDK nunca
-desce abaixo de INFO, porque em DEBUG eles registram os argumentos de cada
-chamada, inclusive texto recusado por conter segredo.
+mensagem genérica (`mask_error_details`). Se o sistema não deixar ler um
+arquivo, o log leva só o tipo do erro (`leitura falhou: PermissionError`), e o
+arquivo pedido aparece no [contador de uso](#contador-de-uso). O log do
+FastMCP e do SDK nunca desce abaixo de INFO, porque em DEBUG eles registram os
+argumentos de cada chamada, inclusive texto recusado por conter segredo.
 
 ## Diário
 
@@ -352,6 +354,9 @@ quanto do terminal:
 - abre o diário com `O_APPEND` (o modo do `'a'` do Python) e `O_NOFOLLOW`,
   nunca com `'w'` nem leitura+escrita: o sistema operacional manda toda escrita
   para o fim, então entrada antiga não é sobrescrita;
+- se a escrita parar no meio (disco cheio, `Ctrl+C`), tira só o pedaço que ela
+  mesma pôs, para não sobrar meia entrada; duas gravações no mesmo arquivo
+  esperam uma pela outra;
 - grava só em `projetos/<nome>/diario.md` e `estudo/<tema>/notas.md`, com o
   nome em `[a-z0-9][a-z0-9-]*` (até 64 caracteres), e cria a pasta e o
   arquivo se faltarem;
@@ -360,7 +365,7 @@ quanto do terminal:
 - recusa o texto inteiro se ele tiver segredo (`segredos.py`; o gitleaks não
   está instalado), caractere de controle ou invisível, linha começando com `#`
   (o cabeçalho é do gravador, então nem comentário de shell dentro de bloco
-  de código passa) ou mais de 4000 caracteres no diário e 12000 no estudo;
+  de código passa) ou mais de 8000 caracteres no diário e 12000 no estudo;
 - grava `## AAAA-MM-DD HH:MM [origem]` seguido do texto, o mesmo formato do
   `/registrar`.
 

@@ -1,5 +1,7 @@
 import json
 import logging
+import resource
+from contextlib import contextmanager
 
 import pytest
 from fastmcp import Client
@@ -38,6 +40,22 @@ def uso(dados):
         return [json.loads(linha) for linha in arquivo.read_text().splitlines()] if arquivo.exists() else []
 
     return ler
+
+
+@pytest.fixture
+def arquivos_de_ate():
+    """Imita o disco enchendo no meio: o sistema aceita a escrita até o limite e recusa o resto."""
+
+    @contextmanager
+    def limitar(tamanho: int):
+        atual, maximo = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (tamanho, maximo))
+        try:
+            yield
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, (atual, maximo))
+
+    return limitar
 
 
 @pytest.fixture
