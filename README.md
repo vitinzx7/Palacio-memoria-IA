@@ -20,7 +20,7 @@ palacio_mcp/
   arquivos.py      abertura de arquivo sem seguir link
   segredos.py      filtro de segredos por regex
   contador.py      anota cada leitura e gravação em .dados/uso.jsonl
-  gravador.py      acréscimo no diário (usado pelo servidor e pelo /registrar)
+  gravador.py      acréscimo no diário (servidor e /registrar) e arquivo novo (só terminal)
   importador.py    põe no diário a nota que o Codex deixou no repositório
   porta_codex.py   rotas só de leitura para o Codex
   tokens.py        cadastro dos tokens dessas rotas
@@ -381,6 +381,24 @@ FIM_DA_ENTRADA
 Ele responde `gravado no fim de ...` (saída 0) ou `recusado: <motivo>`
 (saída 1), sem repetir o segredo.
 
+### Arquivo novo
+
+O `contexto.md` de um projeto e o `resumo.md` de um tema não são feitos de
+entradas: são escritos inteiros e depois editados direto no disco. O terminal
+cria o arquivo pelo gravador, para a criação entrar no contador:
+
+```bash
+(cd ~/palacio-mcp && .venv/bin/python -m palacio_mcp.gravador --novo projetos/exemplo/contexto.md) <<'FIM_DO_ARQUIVO'
+# Contexto: exemplo
+...
+FIM_DO_ARQUIVO
+```
+
+Vale para `projetos/<nome>/<arquivo>.md` e `estudo/<tema>/<arquivo>.md`, com
+até 50000 caracteres. O texto passa pelo mesmo filtro, mas aqui linha com `#`
+é aceita. Se o arquivo já existe, o gravador recusa e não toca nele
+(`O_EXCL`). As ferramentas da web não criam arquivo por aqui.
+
 ## Contador de uso
 
 Toda leitura pelo servidor e toda gravação deixam uma linha em
@@ -395,7 +413,7 @@ o que mais ocupa contexto e para saber quem leu, gravou ou tentou o quê.
 | --- | --- |
 | `id` | aleatório. Se a gravação falhar depois de anotada, entra outra linha com o mesmo `id`, e vale a última |
 | `quando` | data, hora e fuso |
-| `porta` | `claude-web`, `gpt`, `codex-web` (rotas do Codex e nota importada) ou `terminal` (`/registrar`). `desconhecida` é quem fez login, mas o servidor não reconheceu qual IA é: lê, mas não grava |
+| `porta` | `claude-web`, `gpt`, `codex-web` (rotas do Codex e nota importada) ou `terminal` (`/registrar` e arquivo novo). `desconhecida` é quem fez login, mas o servidor não reconheceu qual IA é: lê, mas não grava |
 | `acao` | `ler` ou `gravar` |
 | `caminho` | o arquivo pedido, mesmo se recusado, com até 1024 caracteres. No índice do Codex, ou se ele não pedir um arquivo, o nome da rota |
 | `caracteres` | tamanho do texto entregue ou gravado, em caracteres e não em bytes. 0 se nada passou |
@@ -425,6 +443,9 @@ caminho.
 - **Leitura pelo terminal.** O Claude Code lê `~/palacio` direto do disco, sem
   passar pelo servidor. De `terminal` só há gravação, e isso não quer dizer
   que ele não leu nada.
+- **Alteração direta no arquivo.** Mudar um `contexto.md` que já existe é edição
+  no disco e não conta, de propósito. Criar conta, se for pelo
+  [gravador](#arquivo-novo); arquivo criado por fora dele também não aparece.
 - **Quem não passou da entrada.** Pedido sem login ou com token inválido,
   conta fora da lista de permitidos e Codex acima do limite por hora (`429`)
   ficam só no log do sistema. Se entrassem aqui, um estranho encheria o disco

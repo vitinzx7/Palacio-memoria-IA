@@ -1,6 +1,6 @@
 """Gravador do palácio: só acrescenta, e só em quatro lugares:
 projetos/<nome>/diario.md, projetos/<nome>/relatos.md, estudo/<tema>/notas.md
-e ideias/ideias.md.
+e ideias/ideias.md. Pelo terminal, também cria arquivo do zero em projetos/ e estudo/.
 
 O arquivo é aberto com O_APPEND, o mesmo modo do 'a' do Python. Com ele o
 sistema operacional manda toda escrita para o fim do arquivo: nem um seek
@@ -10,10 +10,12 @@ Toda tentativa deixa uma linha no contador de uso, e sem essa linha nada é escr
 
 Uso pelo terminal (/registrar), com o texto pela entrada padrão:
     python -m palacio_mcp.gravador <projeto>
+    python -m palacio_mcp.gravador --novo projetos/<nome>/contexto.md
 """
 
 import fcntl
 import os
+import re
 import stat
 import sys
 import unicodedata
@@ -30,6 +32,8 @@ NOME_PROJETO = NOME_DE_PASTA
 LIMITE_TEXTO = 8000
 # Nota de estudo junta a explicação inteira de uma sessão; entrada de diário é mais curta.
 LIMITE_ESTUDO = 12000
+# Contexto e resumo contam o assunto inteiro, não uma sessão.
+LIMITE_NOVO = 50000
 Origem = Literal["terminal", "claude-web", "gpt", "codex-web"]
 ORIGENS: tuple[str, ...] = get_args(Origem)
 
@@ -62,6 +66,10 @@ RELATO = Destino(
     origens=("claude-web", "gpt"), aviso=AVISO_RELATO,
 )
 
+# Arquivo criado do zero: sala, pasta e nome do arquivo. A pasta passa por validar_nome.
+CAMINHO_NOVO = re.compile(r"(projetos|estudo)/([^/]+)/([a-z0-9][a-z0-9-]{0,63}\.md)")
+JA_EXISTE = "esse arquivo já existe: a alteração é feita direto nele e não entra no contador"
+
 # Sala de ideias: arquivo único, sem subpasta por nome.
 IDEIAS = "ideias/ideias.md"
 LIMITE_IDEIA = 2000
@@ -87,6 +95,8 @@ def validar_estado_ideia(estado: str) -> str:
 # diario.md que seja link simbólico: open(..., "a") seguiria o link (até
 # eu/mestre.md, por exemplo).
 FLAGS_ACRESCIMO = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_CLOEXEC
+# O_EXCL: se o arquivo já existe, o sistema recusa em vez de abrir. Criar nunca sobrescreve.
+FLAGS_NOVO = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
 def validar_nome(nome: str, destino: Destino) -> None:
@@ -102,8 +112,9 @@ def validar_projeto(projeto: str) -> None:
     validar_nome(projeto, DIARIO)
 
 
-def validar_texto(texto: str, limite: int = LIMITE_TEXTO) -> str:
-    """Devolve o texto pronto para gravar, ou levanta AcessoNegado."""
+def validar_texto(texto: str, limite: int = LIMITE_TEXTO, titulos: bool = False) -> str:
+    """Devolve o texto pronto para gravar, ou levanta AcessoNegado. Com titulos,
+    aceita linha começando com #: arquivo novo não tem cabeçalho de entrada para forjar."""
     texto = texto.replace("\r\n", "\n").strip()
     if not texto:
         raise AcessoNegado("texto vazio")
@@ -114,7 +125,7 @@ def validar_texto(texto: str, limite: int = LIMITE_TEXTO) -> str:
     if any(c not in "\n\t" and unicodedata.category(c) in ("Cc", "Cf") for c in texto):
         raise AcessoNegado("texto com caractere de controle ou invisível")
     # O cabeçalho "## data [origem]" é do gravador; o texto não pode forjar um.
-    if any(linha.lstrip().startswith("#") for linha in texto.splitlines()):
+    if not titulos and any(linha.lstrip().startswith("#") for linha in texto.splitlines()):
         raise AcessoNegado("linha começando com #: o cabeçalho da entrada é posto pelo gravador")
     achados = segredos.encontrar(texto)
     if achados:
@@ -151,6 +162,15 @@ def caminho_conferido(raiz: Path, destino: Destino, nome: str) -> Path:
 
 def caminho_do_diario(raiz: Path, projeto: str) -> Path:
     return caminho_conferido(raiz, DIARIO, projeto)
+
+
+def _criar_pasta(raiz: Path, destino: Destino, nome: str, caminho: Path) -> Path:
+    """Cria a pasta se faltar e confere o caminho de novo, porque ela pode ter mudado."""
+    try:
+        caminho.parent.mkdir(exist_ok=True)
+    except OSError:
+        raise AcessoNegado(f"não foi possível criar a pasta do {destino.rotulo}") from None
+    return caminho_conferido(raiz, destino, nome)
 
 
 def abrir_para_acrescimo(caminho: Path) -> int:
@@ -206,11 +226,7 @@ def _acrescentar(
         # novo depois.
         caminho = caminho_conferido(raiz, destino, nome)
         op.aceitar(texto)  # sem a linha no contador, o acervo não muda
-        try:
-            caminho.parent.mkdir(exist_ok=True)
-        except OSError:
-            raise AcessoNegado(f"não foi possível criar a pasta do {destino.rotulo}") from None
-        caminho = caminho_conferido(raiz, destino, nome)
+        caminho = _criar_pasta(raiz, destino, nome, caminho)
 
         cabecalho = f"## {(agora or datetime.now()):%Y-%m-%d %H:%M} [{origem}]"
         if destino.aviso:
@@ -252,6 +268,49 @@ def acrescentar_relato(
     Só claude-web e gpt gravam aqui. Devolve o cabeçalho gravado e se o
     arquivo era novo."""
     return _acrescentar(raiz, RELATO, projeto, texto, origem, agora)
+
+
+def _destino_novo(caminho: str) -> tuple[Destino, str]:
+    """Separa projetos/<nome>/<arquivo>.md no destino e no nome da pasta."""
+    partes = CAMINHO_NOVO.fullmatch(caminho)
+    if partes is None:
+        raise AcessoNegado(
+            "arquivo novo só em projetos/<nome>/<arquivo>.md ou estudo/<tema>/<arquivo>.md,"
+            " com o nome do arquivo em letras minúsculas, números e hífen"
+        )
+    sala, nome, arquivo = partes.groups()
+    if (sala, arquivo) in {(d.sala, d.arquivo) for d in (DIARIO, RELATO, ESTUDO)}:
+        raise AcessoNegado(f"{arquivo} é feito de entradas com data e origem, não é criado por aqui")
+    rotulo = DIARIO.rotulo if sala == DIARIO.sala else ESTUDO.rotulo
+    return Destino(sala, arquivo, "", rotulo, LIMITE_NOVO, origens=("terminal",)), nome
+
+
+def criar(raiz: Path, caminho: str, texto: str) -> int:
+    """Cria um arquivo do zero e devolve quantos caracteres ele tem. Só o terminal
+    chama: nenhuma ferramenta da web cria arquivo com nome escolhido por ela."""
+    with Contador().operacao("terminal", "gravar", caminho) as op:
+        destino, nome = _destino_novo(caminho)
+        texto = validar_texto(texto, destino.limite, titulos=True)
+        alvo = caminho_conferido(raiz, destino, nome)
+        if alvo.exists():
+            raise AcessoNegado(JA_EXISTE)
+        op.aceitar(texto)  # sem a linha no contador, o acervo não muda
+        alvo = _criar_pasta(raiz, destino, nome, alvo)
+        try:
+            fd = os.open(alvo, FLAGS_NOVO, 0o644)
+        except FileExistsError:  # outro programa criou depois da conferência
+            raise AcessoNegado(JA_EXISTE) from None
+        except OSError:
+            raise AcessoNegado(f"não foi possível criar {destino.arquivo}") from None
+        try:
+            _escrever_tudo(fd, f"{texto}\n".encode("utf-8"))
+        except BaseException:
+            # Sobraria um arquivo vazio, e a próxima tentativa diria que ele já existe.
+            os.unlink(alvo)
+            raise
+        finally:
+            os.close(fd)
+        return len(texto)
 
 
 def _validar_campo_ideia(valor: str, campo: str) -> str:
@@ -349,20 +408,30 @@ def acrescentar_ideia(
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 1:
-        print("uso: python -m palacio_mcp.gravador <projeto>  (texto pela entrada padrão)", file=sys.stderr)
+    novo = argv[:1] == ["--novo"]
+    if len(argv) != (2 if novo else 1):
+        print(
+            "uso, com o texto pela entrada padrão:\n"
+            "  python -m palacio_mcp.gravador <projeto>         acrescenta no diário\n"
+            "  python -m palacio_mcp.gravador --novo <caminho>  cria um arquivo do zero",
+            file=sys.stderr,
+        )
         return 2
-    projeto = argv[0]
+    alvo = argv[-1]
     try:
         raiz = config.carregar_palacio_dir(config.ler_ambiente())
-        cabecalho = acrescentar(raiz, projeto, sys.stdin.read(), "terminal")
+        if novo:
+            feito = f"criado {alvo}: {criar(raiz, alvo, sys.stdin.read())} caracteres"
+        else:
+            cabecalho = acrescentar(raiz, alvo, sys.stdin.read(), "terminal")
+            feito = f"gravado no fim de projetos/{alvo}/diario.md: {cabecalho}"
     except (AcessoNegado, ValueError) as erro:
         print(f"recusado: {erro}", file=sys.stderr)
         return 1
     except FalhaNoContador as falha:
         print(f"recusado: o contador de uso falhou e nada foi gravado. {falha.detalhe}", file=sys.stderr)
         return 1
-    print(f"gravado no fim de projetos/{projeto}/diario.md: {cabecalho}")
+    print(feito)
     return 0
 
 
