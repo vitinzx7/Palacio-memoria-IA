@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from palacio_mcp import segredos
@@ -16,6 +18,7 @@ EXEMPLOS = [
     ("token Bearer", "Authorization: Bearer " + "abc123def456ghi789jkl0"),
     ("senha em URL", "postgres://dono:" + "hunter2@localhost/db"),
     ("senha, token ou chave atribuída", "GITHUB_CLIENT_SECRET=" + "9f8e7d6c5b4a3210"),
+    ("senha, token ou chave atribuída", "SECRET_KEY_BASE=" + "9f8e7d6c5b4a3210"),
     ("senha, token ou chave atribuída", "senha: " + "Trocar123"),
     ("senha, token ou chave atribuída", 'password = "' + 'p4ssw0rd!"'),
 ]
@@ -40,3 +43,16 @@ def test_detecta_segredo_conhecido(tipo, texto):
 )
 def test_texto_comum_de_diario_passa(texto):
     assert segredos.encontrar(texto) == []
+
+
+@pytest.mark.parametrize(
+    "texto",
+    ["a" * 12_000, "a.b-" * 3_000, "senha" + "a" * 11_995, "token" * 400],
+    ids=["sem-espaco", "com-pontuacao", "depois-da-palavra", "palavra-repetida"],
+)
+def test_texto_feito_para_travar_passa_rapido(texto):
+    # 12 mil caracteres é o maior texto que uma gravação aceita. A palavra repetida
+    # vai menor para o teste reprovar em segundos, e não ficar preso, se o filtro piorar.
+    inicio = time.process_time()  # tempo de CPU: máquina ocupada não reprova o teste
+    assert segredos.encontrar(texto) == []
+    assert time.process_time() - inicio < 1

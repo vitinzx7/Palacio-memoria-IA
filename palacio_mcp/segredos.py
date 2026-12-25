@@ -22,9 +22,11 @@ PADROES = [
 ]
 
 # senha=..., GITHUB_CLIENT_SECRET=..., token: ... e parecidos.
+# A busca começa na palavra suspeita, sem casar o que vem antes, e o *+ não volta
+# atrás para tentar de novo. Sem isso, um texto longo sem espaço prende o servidor.
 ATRIBUICAO = re.compile(
-    r"(?i)[\w.-]*(?:pass(?:word|wd)|senha|secret|segredo|token|api[_-]?key|chave"
-    r"|credential|credencial)[\w.-]*\s*[:=]\s*[\"']?(?P<valor>[^\s\"']+)"
+    r"(?i)(?:pass(?:word|wd)|senha|secret|segredo|token|api[_-]?key|chave"
+    r"|credential|credencial)[\w.-]*+\s*+[:=]\s*[\"']?(?P<valor>[^\s\"']+)"
 )
 
 
